@@ -122,16 +122,15 @@ input, p, h1, h2, h3, h4, span, strong { user-select: auto; }
 
 .movie-card {
   transition: transform 0.3s cubic-bezier(0.4, 0, 0.2, 1), box-shadow 0.3s ease;
-  /* PERFORMANCE: content-visibility skips rendering off-screen cards */
-  content-visibility: auto;
-  contain-intrinsic-size: 200px 300px;
-  will-change: transform;
 }
 
+@media (hover: hover) and (pointer: fine) {
 .movie-card:hover {
   transform: scale(1.05) translateY(-5px) translateZ(0); /* translateZ forces hardware acceleration */
   z-index: 10;
   box-shadow: 0 20px 40px rgba(229, 9, 20, 0.3);
+}
+.movie-card:hover .poster-overlay { opacity: 1; }
 }
 
 .poster-overlay {
@@ -140,7 +139,6 @@ input, p, h1, h2, h3, h4, span, strong { user-select: auto; }
   transition: opacity 0.3s ease;
 }
 
-.movie-card:hover .poster-overlay { opacity: 1; }
 
 .custom-scrollbar::-webkit-scrollbar { width: 6px; height: 6px; }
 .custom-scrollbar::-webkit-scrollbar-track { background: transparent; }
@@ -149,3 +147,24 @@ input, p, h1, h2, h3, h4, span, strong { user-select: auto; }
 
 .no-scrollbar::-webkit-scrollbar { display: none; }
 .no-scrollbar { -ms-overflow-style: none; scrollbar-width: none; }
+/* Safe areas and bounded navigation: works in portrait, landscape and standalone mode. */
+.site-nav {
+  padding-top: max(1rem, env(safe-area-inset-top));
+  padding-left: max(1rem, env(safe-area-inset-left));
+  padding-right: max(1rem, env(safe-area-inset-right));
+}
+.browse-menu {
+  max-height: 65vh;
+  max-height: min(65dvh, 560px);
+  -webkit-overflow-scrolling: touch;
+}
+@media (max-width: 767px) {
+  .glass-nav { backdrop-filter: none; }
+  .movie-card { transition: none; }
+  .browse-menu button { min-height: 44px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { scroll-behavior: auto !important; animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; }
+}
+
+.browse-menu > div { flex-shrink: 0; }

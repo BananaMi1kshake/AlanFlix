@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
+import { mapTMDBItem, normalizeType, catalogKey, metadataType, routeType, matchesMetadata } from './catalog.js';
 
 // --- SVGs ---
 const Search = ({ className }) => (<svg className={className} xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><circle cx="11" cy="11" r="8"></circle><line x1="21" y1="21" x2="16.65" y2="16.65"></line></svg>);
@@ -18,38 +19,23 @@ const ZapIcon = ({ className }) => (<svg className={className} xmlns="http://www
 // --- TMDB Constants ---
 const TMDB_API_KEY = '81869d2e8c49e784b4958d77802dd1f3';
 const TMDB_BASE_URL = 'https://api.themoviedb.org/3';
-const TMDB_POSTER_BASE = 'https://image.tmdb.org/t/p/w342';
-const TMDB_BACKDROP_BASE = 'https://image.tmdb.org/t/p/w1280';
+const TMDB_IMG_BASE = 'https://image.tmdb.org/t/p/w342';
 
 const EN_GENRES = { 'Action': 28, 'Comedy': 35, 'Sci-Fi': 878, 'Horror': 27, 'Romance': 10749, 'Thriller': 53, 'Drama': 18, 'Animation': 16, 'Crime': 80, 'Mystery': 9648 };
 const EN_TV_GENRES = { 'Action & Adventure': 10759, 'Comedy': 35, 'Sci-Fi & Fantasy': 10765, 'Drama': 18, 'Animation': 16, 'Crime': 80, 'Mystery': 9648 };
 const EN_ANIME_GENRES = { 'Action': 10759, 'Comedy': 35, 'Sci-Fi & Fantasy': 10765, 'Drama': 18, 'Mystery': 9648 };
 
-const mapTMDBItem = (item, defaultType = 'movie') => {
-    const isAnime = item.original_language === 'ja' && ((item.genre_ids && item.genre_ids.includes(16)) || (item.genres && item.genres.some(g => g.id === 16)));
-    return {
-        id: item.id,
-        Title: item.title || item.name,
-        Year: (item.release_date || item.first_air_date || 'N/A').substring(0, 4),
-        Poster: item.poster_path ? `${TMDB_POSTER_BASE}${item.poster_path}` : 'N/A',
-        Backdrop: item.backdrop_path ? `${TMDB_BACKDROP_BASE}${item.backdrop_path}` : null,
-        Type: item.media_type || defaultType,
-        imdbRating: item.vote_average ? item.vote_average.toFixed(1) : 'N/A',
-        Overview: item.overview || '',
-        isAnime: isAnime
-    };
-};
-
 function useInfiniteScroll(callback, hasMore, loading) {
   const observer = useRef();
   const lastElementRef = useCallback(node => {
-    if (loading) return;
     if (observer.current) observer.current.disconnect();
+    if (loading || !node) return;
     observer.current = new IntersectionObserver(entries => {
       if (entries[0].isIntersecting && hasMore) callback();
     }, { rootMargin: '400px' }); 
     if (node) observer.current.observe(node);
   }, [loading, hasMore, callback]);
+  useEffect(() => () => observer.current?.disconnect(), []);
   return lastElementRef;
 }
 
@@ -70,8 +56,17 @@ export default function App() {
   const [hasMore, setHasMore] = useState(false);
   const [loading, setLoading] = useState(true);
   const [loadingHome, setLoadingHome] = useState(true);
+  const [homeHasMore, setHomeHasMore] = useState(false);
+  const [homePage, setHomePage] = useState(1);
+  const [loadingHomeGrid, setLoadingHomeGrid] = useState(false);
+  const homeGridBusy = useRef(false);
   const [error, setError] = useState(null);
 
+  const selectionRequest = useRef(0);
+  const episodeRequest = useRef(0);
+  const routeRequest = useRef(0);
+  const searchEdit = useRef(false);
+  const listRequest = useRef(0);
   const [selectedMovie, setSelectedMovie] = useState(null);
   const [movieDetails, setMovieDetails] = useState(null);
   const [recommendations, setRecommendations] = useState([]);
@@ -89,24 +84,23 @@ export default function App() {
   const [watchedHistory, setWatchedHistory] = useState(() => {
      try { 
        const data = JSON.parse(localStorage.getItem('alanflix_history')); 
-       return Array.isArray(data) ? data : [];
+       return Array.isArray(data) ? data.filter(m => m && m.id).map(m => ({ ...m, Type: normalizeType(m.Type) })) : [];
      } catch { return []; }
   });
 
   const markWatched = (item) => {
      setWatchedHistory(prev => {
         const safePrev = Array.isArray(prev) ? prev : [];
-        const filtered = safePrev.filter(m => m.id !== item.id || m.epId !== item.epId);
+        const filtered = safePrev.filter(m => catalogKey(m) !== catalogKey(item) || m.epId !== item.epId);
         const updated = [item, ...filtered].slice(0, 15);
         try { localStorage.setItem('alanflix_history', JSON.stringify(updated)); } catch(e){}
         return updated;
      });
   };
 
-  const isWatched = (id, epId = null) => {
+  const isWatched = (item, epId = null) => {
      const safeHistory = Array.isArray(watchedHistory) ? watchedHistory : [];
-     if (epId) return safeHistory.some(h => h.epId === epId);
-     return safeHistory.some(m => m.id === id);
+     return safeHistory.some(m => catalogKey(m) === catalogKey(item) && (!epId || m.epId === epId));
   }
 
   const updateURL = (params) => {
@@ -116,7 +110,17 @@ export default function App() {
     window.history.pushState({}, '', url);
   };
 
+  const invalidateSelection = () => {
+    selectionRequest.current += 1;
+    episodeRequest.current += 1;
+  };
+
   const goHome = (skipUrlUpdate = false) => {
+    routeRequest.current += 1;
+    listRequest.current += 1;
+    searchEdit.current = false;
+    invalidateSelection();
+    setIsBrowseOpen(false);
     setIsHome(true); setSelectedMovie(null); setQuery(''); setDebouncedQuery(''); setActiveGenre(null);
     setAnimeAudio('sub');
     if (!skipUrlUpdate) updateURL({});
@@ -124,23 +128,29 @@ export default function App() {
 
   useEffect(() => {
     const handleUrlChange = async () => {
+      const routeToken = ++routeRequest.current;
+      invalidateSelection();
+      listRequest.current += 1;
+      searchEdit.current = false;
       const params = new URLSearchParams(window.location.search);
       const v = params.get('v');
       const q = params.get('q');
       const g = params.get('g');
-      const type = params.get('type') || 'movie';
+      const requestedType = params.get('type');
+      const type = requestedType === 'anime' ? 'anime' : normalizeType(requestedType);
       
       setSearchType(type);
 
       if (v) {
+        setSelectedMovie(null); setMovieDetails(null); setSelectedEpisodeData(null);
         try {
-          const res = await fetch(`${TMDB_BASE_URL}/${type === 'series' || type === 'anime' ? 'tv' : 'movie'}/${v}?api_key=${TMDB_API_KEY}&language=en-US`);
+          const res = await fetch(`${TMDB_BASE_URL}/${metadataType(type)}/${v}?api_key=${TMDB_API_KEY}&language=en-US`);
           const m = await res.json();
-          if (m.id) playMovie(mapTMDBItem(m, type === 'anime' ? 'series' : type), true);
+          if (routeRequest.current === routeToken && res.ok && matchesMetadata({ id: v, Type: type }, m)) playMovie(mapTMDBItem(m, type), true);
         } catch (e) {}
       } else if (q) {
         setQuery(q); setDebouncedQuery(q); setIsHome(false); setBrowseContext('search');
-        setActiveGenre(null); setSelectedMovie(null); fetchSearch(1, type, q, true);
+        setActiveGenre(null); setSelectedMovie(null); setPage(1); fetchSearch(1, type, q, true);
       } else if (g) {
         selectGenre(type, g, true);
       } else {
@@ -154,20 +164,20 @@ export default function App() {
   }, [introFinished]);
 
   useEffect(() => {
-    const timer = setTimeout(() => setDebouncedQuery(query), 500);
+    if (!introFinished || !searchEdit.current) return;
+    const timer = setTimeout(() => {
+       if (!searchEdit.current) return;
+       searchEdit.current = false;
+       const value = query.trim();
+       setDebouncedQuery(value);
+       if (!value) { goHome(); return; }
+       setIsHome(false); setBrowseContext('search'); setActiveGenre(null); setPage(1);
+       setSelectedMovie(null); invalidateSelection();
+       updateURL({ q: value, type: searchType });
+       fetchSearch(1, searchType, value, true);
+    }, 500);
     return () => clearTimeout(timer);
-  }, [query]);
-
-  useEffect(() => {
-    const currentQ = new URLSearchParams(window.location.search).get('q') || '';
-    if (debouncedQuery.trim() && (debouncedQuery !== currentQ || browseContext !== 'search' || selectedMovie)) {
-       setIsHome(false); setBrowseContext('search'); setActiveGenre(null); setPage(1); setSelectedMovie(null);
-       updateURL({ q: debouncedQuery, type: searchType });
-       fetchSearch(1, searchType, debouncedQuery, true);
-    } else if (debouncedQuery === '' && query === '' && browseContext === 'search') {
-       goHome();
-    }
-  }, [debouncedQuery, searchType]);
+  }, [query, searchType, introFinished]);
 
   useEffect(() => {
      const handleScroll = () => setShowBackToTop(window.scrollY > 500);
@@ -175,17 +185,30 @@ export default function App() {
      return () => window.removeEventListener('scroll', handleScroll);
   }, []);
 
+  const handleSearchInput = (event) => {
+    const value = event.target.value;
+    searchEdit.current = true;
+    listRequest.current += 1;
+    if (selectedMovie || browseContext === 'genre' || new URLSearchParams(window.location.search).has('v')) {
+      routeRequest.current += 1;
+      invalidateSelection();
+      setSelectedMovie(null); setBrowseContext('search'); setActiveGenre(null);
+      setIsHome(!value.trim()); updateURL({});
+    }
+    setQuery(value);
+  };
+
   const scrollToTop = () => window.scrollTo({ top: 0, behavior: 'smooth' });
 
   useEffect(() => {
-    const timer = setTimeout(() => setIntroFinished(true), 4000); 
+    const timer = setTimeout(() => setIntroFinished(true), window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : 4000); 
     return () => clearTimeout(timer);
   }, []);
 
   useEffect(() => {
     if (introFinished && isHome && !selectedMovie) {
        fetchHomeData();
-       loadHomeGridData(1, true);
+       if (!homeGridBusy.current) loadHomeGridData(1, true);
     }
   }, [introFinished, isHome]);
 
@@ -203,29 +226,35 @@ export default function App() {
         { title: 'Trending TV Shows', movies: trendingTv.results.map(s => mapTMDBItem(s, 'series')).filter(s => !s.isAnime) },
         { title: 'Trending Anime', movies: trendingAnime.results.map(s => mapTMDBItem(s, 'series')) }
       ]);
-    } catch (err) { console.error(err); } finally { setLoadingHome(false); setLoading(false); }
+    } catch (err) { console.error(err); } finally { setLoadingHome(false); }
   };
 
   const loadHomeGridData = async (pageNum, isNew = false) => {
-     if (isNew) setHomeGrid([]);
+     if (homeGridBusy.current) return;
+     homeGridBusy.current = true; setLoadingHomeGrid(true);
+     if (isNew) { setHomeGrid([]); setHomeHasMore(false); setHomePage(1); }
      try {
         const res = await fetch(`${TMDB_BASE_URL}/discover/movie?api_key=${TMDB_API_KEY}&language=en-US&sort_by=popularity.desc&page=${pageNum}&without_keywords=210024`);
         const data = await res.json();
         if (data.results) {
            const newItems = data.results.map(m => mapTMDBItem(m, 'movie')).filter(m => !m.isAnime);
            setHomeGrid(prev => isNew ? newItems : [...prev, ...newItems]);
-           setHasMore(pageNum < data.total_pages);
+           setHomePage(pageNum);
+           setHomeHasMore(pageNum < data.total_pages);
         }
-     } catch (err) {}
+     } catch (err) {} finally { homeGridBusy.current = false; setLoadingHomeGrid(false); }
   };
 
   const fetchSearch = async (pageNum, typeParam, qParam, isNew = false) => {
-    if (isNew) { setLoading(true); setMovies([]); }
+    const request = ++listRequest.current;
+    setLoading(true);
+    if (isNew) setMovies([]);
     setError(null);
     try {
       const endpt = (typeParam === 'series' || typeParam === 'anime') ? 'search/tv' : 'search/movie';
       const response = await fetch(`${TMDB_BASE_URL}/${endpt}?api_key=${TMDB_API_KEY}&language=en-US&query=${encodeURIComponent(qParam)}&page=${pageNum}`);
       const data = await response.json();
+      if (listRequest.current !== request) return;
 
       if (data.results && data.results.length > 0) {
         let newItems = data.results.map(m => mapTMDBItem(m, typeParam === 'anime' ? 'series' : typeParam));
@@ -239,12 +268,14 @@ export default function App() {
         else { setHasMore(false); }
       }
     } catch (err) {
-      if (isNew) setError('Failed to fetch data.');
-    } finally { setLoading(false); }
+      if (listRequest.current === request && isNew) setError('Failed to fetch data.');
+    } finally { if (listRequest.current === request) setLoading(false); }
   };
 
   const loadGenreData = async (pageNum, typeParam, genreName, isNew = false) => {
-     if (isNew) { setLoading(true); setMovies([]); }
+     const request = ++listRequest.current;
+     setLoading(true);
+     if (isNew) setMovies([]);
      setError(null);
      try {
         let url;
@@ -263,6 +294,7 @@ export default function App() {
         
         const res = await fetch(url);
         const data = await res.json();
+        if (listRequest.current !== request) return;
         
         let newItems = [];
         if (data.results && data.results.length > 0) {
@@ -290,11 +322,12 @@ export default function App() {
            setHasMore(false);
         }
      } catch (err) {
-        if (isNew) setError('Failed to fetch titles.');
-     } finally { setLoading(false); }
+        if (listRequest.current === request && isNew) setError('Failed to fetch titles.');
+     } finally { if (listRequest.current === request) setLoading(false); }
   };
 
   const selectGenre = (type, genre, skipUrlUpdate = false) => {
+      routeRequest.current += 1; invalidateSelection(); searchEdit.current = false;
      setIsBrowseOpen(false); setIsHome(false); setBrowseContext('genre');
      setActiveGenre({ type, genre }); setSearchType(type);
      setQuery(''); setDebouncedQuery(''); setSelectedMovie(null); setPage(1);
@@ -303,74 +336,91 @@ export default function App() {
   };
 
   const loadMoreData = useCallback(() => {
+     if (isHome) {
+        if (!loadingHomeGrid && homeHasMore && !homeGridBusy.current) loadHomeGridData(homePage + 1, false);
+        return;
+     }
      if (loading || !hasMore) return;
      const nextPage = page + 1;
      setPage(nextPage);
 
-     if (isHome) {
-        loadHomeGridData(nextPage, false);
-     } else if (browseContext === 'search') {
+     if (browseContext === 'search') {
         fetchSearch(nextPage, searchType, debouncedQuery, false);
      } else if (browseContext === 'genre') {
         loadGenreData(nextPage, activeGenre.type, activeGenre.genre, false);
      }
-  }, [page, loading, hasMore, isHome, browseContext, activeGenre, debouncedQuery, searchType]);
+  }, [page, loading, hasMore, isHome, browseContext, activeGenre, debouncedQuery, searchType, homePage, homeHasMore, loadingHomeGrid]);
 
-  const lastElementRef = useInfiniteScroll(loadMoreData, hasMore, loading);
+  const lastElementRef = useInfiniteScroll(loadMoreData, isHome ? homeHasMore : hasMore, isHome ? loadingHomeGrid : loading);
 
-  const playMovie = async (movie, skipUrlUpdate = false) => {
+  const playMovie = (rawMovie, skipUrlUpdate = false) => {
+    routeRequest.current += 1;
+    searchEdit.current = false;
+    const token = ++selectionRequest.current;
+    episodeRequest.current += 1;
+    const movie = { ...rawMovie, Type: normalizeType(rawMovie.Type) };
     setSelectedMovie(movie); setIsHome(false); setSelectedEpisodeData(null); setAnimeAudio('sub');
-    
-    if (movie.Type !== 'series') { markWatched(movie); }
-    window.scrollTo({ top: 0, behavior: 'smooth' });
-    if (!skipUrlUpdate) updateURL({ v: movie.id, type: movie.isAnime ? 'anime' : movie.Type });
+    setMovieDetails(null); setRecommendations([]); setShowEpisodes([]); setShowSeasons([]);
+    setSelectedSeason(1); setLoadingEpisodes(movie.Type === 'series'); setIsBrowseOpen(false);
 
-    fetchMovieDetails(movie.id, movie.Type);
-    if (movie.Type === 'series') fetchTVSeasons(movie.id);
+    if (movie.Type !== 'series') { markWatched(movie); }
+    window.scrollTo({ top: 0, behavior: 'instant' });
+    if (!skipUrlUpdate) updateURL({ v: movie.id, type: routeType(movie) });
+
+    fetchMovieDetails(movie, token);
+    if (movie.Type === 'series') fetchTVSeasons(movie.id, token);
   };
 
-  const fetchMovieDetails = async (tmdbID, type) => {
+  const fetchMovieDetails = async (movie, token) => {
      try {
+        const endpoint = metadataType(movie.Type);
         const [detailsRes, recsRes] = await Promise.all([
-           fetch(`${TMDB_BASE_URL}/${type === 'series' ? 'tv' : 'movie'}/${tmdbID}?api_key=${TMDB_API_KEY}&language=en-US&append_to_response=credits`),
-           fetch(`${TMDB_BASE_URL}/${type === 'series' ? 'tv' : 'movie'}/${tmdbID}/recommendations?api_key=${TMDB_API_KEY}&language=en-US`)
+           fetch(`${TMDB_BASE_URL}/${endpoint}/${movie.id}?api_key=${TMDB_API_KEY}&language=en-US&append_to_response=credits`),
+           fetch(`${TMDB_BASE_URL}/${endpoint}/${movie.id}/recommendations?api_key=${TMDB_API_KEY}&language=en-US`)
         ]);
         const details = await detailsRes.json();
         const recs = await recsRes.json();
-        
-        setMovieDetails(details);
-        if (recs.results) setRecommendations(recs.results.slice(0, 15).map(m => mapTMDBItem(m, type)));
+        if (selectionRequest.current !== token) return;
+        if (detailsRes.ok && matchesMetadata(movie, details)) setMovieDetails(details);
+        if (recsRes.ok && Array.isArray(recs.results)) setRecommendations(recs.results.slice(0, 15).map(m => mapTMDBItem(m, movie.Type)));
      } catch(e) {}
   };
 
-  const fetchTVSeasons = async (tmdbID) => {
+  const fetchTVSeasons = async (tmdbID, token) => {
     setLoadingEpisodes(true);
     try {
       const showDataRes = await fetch(`${TMDB_BASE_URL}/tv/${tmdbID}?api_key=${TMDB_API_KEY}&language=en-US`);
       const showData = await showDataRes.json();
-      const validSeasons = showData.seasons.filter(s => s.season_number > 0);
+      if (selectionRequest.current !== token) return;
+      const validSeasons = (showDataRes.ok && Number(showData.id) === Number(tmdbID) && Array.isArray(showData.seasons) ? showData.seasons : []).filter(s => s.season_number > 0);
       setShowSeasons(validSeasons.map(s => s.season_number));
-      
       if (validSeasons.length > 0) {
          const firstSeason = validSeasons[0].season_number;
          setSelectedSeason(firstSeason);
-         fetchSeasonEpisodes(tmdbID, firstSeason);
+         await fetchSeasonEpisodes(tmdbID, firstSeason, token);
+      } else {
+         setLoadingEpisodes(false);
       }
-    } catch (err) { setShowEpisodes([]); } 
+    } catch (err) {
+      if (selectionRequest.current === token) { setShowEpisodes([]); setLoadingEpisodes(false); }
+    }
   };
 
-  const fetchSeasonEpisodes = async (tmdbID, seasonNum) => {
-     setLoadingEpisodes(true);
+  const fetchSeasonEpisodes = async (tmdbID, seasonNum, token = selectionRequest.current) => {
+     const request = ++episodeRequest.current;
+     const isCurrent = () => selectionRequest.current === token && episodeRequest.current === request;
+     setLoadingEpisodes(true); setShowEpisodes([]);
      try {
         const res = await fetch(`${TMDB_BASE_URL}/tv/${tmdbID}/season/${seasonNum}?api_key=${TMDB_API_KEY}&language=en-US`);
         const data = await res.json();
-        setShowEpisodes(data.episodes || []);
-     } catch(e){} finally { setLoadingEpisodes(false); }
+        if (isCurrent() && res.ok) setShowEpisodes((data.episodes || []).filter(ep => ep.season_number === seasonNum));
+     } catch(e){} finally { if (isCurrent()) setLoadingEpisodes(false); }
   };
 
   const handleSeasonChange = (e) => {
      const sNum = Number(e.target.value);
      setSelectedSeason(sNum);
+     setSelectedEpisodeData(null);
      if (selectedMovie) fetchSeasonEpisodes(selectedMovie.id, sNum);
   };
 
@@ -381,6 +431,7 @@ export default function App() {
   };
 
   const closePlayer = () => {
+    routeRequest.current += 1; invalidateSelection();
     setSelectedMovie(null); setSelectedEpisodeData(null); setMovieDetails(null); setRecommendations([]);
     setAnimeAudio('sub');
     if (browseContext === 'search' && debouncedQuery) {
@@ -409,7 +460,8 @@ export default function App() {
     if (!selectedMovie) return '';
     const id = selectedMovie.id;
     let url = '';
-    if (selectedMovie.Type === 'series' && selectedEpisodeData) {
+    if (selectedMovie.Type === 'series') {
+         if (!selectedEpisodeData) return '';
         url = `https://vidly.pro/embed/tv/${id}/${selectedEpisodeData.season_number}/${selectedEpisodeData.episode_number}`;
     } else {
         url = `https://vidly.pro/embed/movie/${id}`;
@@ -436,14 +488,14 @@ export default function App() {
         
         {isBrowseOpen && <div className="fixed inset-0 z-40" onClick={() => setIsBrowseOpen(false)}></div>}
 
-        <nav className="absolute top-0 w-full z-50 glass-nav px-4 sm:px-6 pb-4 pt-4 flex flex-col md:flex-row justify-between items-center gap-4">
+        <nav className="site-nav relative w-full z-50 glass-nav px-4 sm:px-6 pb-4 pt-4 flex flex-col md:flex-row justify-between items-center gap-4">
           <div className="flex items-center justify-between w-full md:w-auto">
              <div className="flex items-center gap-2 cursor-pointer" onClick={() => goHome()}>
                <Film className="text-red-600 w-7 h-7 sm:w-8 sm:h-8" />
                <span className="font-['Bebas_Neue'] text-2xl sm:text-3xl tracking-wide text-red-600 drop-shadow-[0_0_10px_rgba(229,9,20,0.5)]">ALANFLIX</span>
              </div>
              <div className="flex items-center gap-2 md:hidden">
-                <button onClick={() => setIsBrowseOpen(!isBrowseOpen)} className="flex items-center gap-1 text-white text-xs font-bold bg-red-600 px-3 py-1.5 rounded-lg shadow-lg relative z-50">
+                <button onClick={() => setIsBrowseOpen(!isBrowseOpen)} aria-expanded={isBrowseOpen} className="flex items-center gap-1 text-white text-xs font-bold bg-red-600 px-3 min-h-[44px] rounded-lg shadow-lg relative z-50">
                    Browse <ChevronDown className="w-3 h-3" />
                 </button>
              </div>
@@ -451,12 +503,12 @@ export default function App() {
 
           <div className="flex flex-col sm:flex-row items-center gap-3 sm:gap-4 w-full md:w-auto relative z-50">
             <div className="hidden md:flex items-center gap-3">
-               <button onClick={() => setIsBrowseOpen(!isBrowseOpen)} className="flex items-center gap-2 text-white font-semibold bg-zinc-900/90 px-5 py-2.5 border border-zinc-800 rounded-full hover:bg-zinc-800 hover:border-zinc-600 transition-all shadow-lg">
+               <button onClick={() => setIsBrowseOpen(!isBrowseOpen)} aria-expanded={isBrowseOpen} className="flex items-center gap-2 text-white font-semibold bg-zinc-900/90 px-5 py-2.5 border border-zinc-800 rounded-full hover:bg-zinc-800 hover:border-zinc-600 transition-all shadow-lg">
                   Browse <ChevronDown className={`w-4 h-4 transition-transform duration-300 text-red-500 ${isBrowseOpen ? '-rotate-180' : ''}`} />
                </button>
             </div>
 
-            <div className={`absolute top-full left-0 md:left-auto right-0 md:right-[350px] mt-2 w-full md:w-[500px] bg-zinc-900 border border-zinc-800 rounded-2xl shadow-[0_20px_60px_rgba(0,0,0,0.9)] transition-all duration-200 flex flex-col overflow-hidden backdrop-blur-xl ${isBrowseOpen ? 'opacity-100 visible translate-y-0' : 'opacity-0 invisible -translate-y-2'}`}>
+            <div className={`browse-menu absolute top-full left-0 md:left-auto right-0 md:right-[350px] mt-2 w-full md:w-[500px] bg-zinc-900 border border-zinc-800 rounded-2xl shadow-[0_20px_60px_rgba(0,0,0,0.9)] transition-all duration-200 flex flex-col overflow-y-auto overscroll-contain backdrop-blur-xl ${isBrowseOpen ? 'opacity-100 visible translate-y-0' : 'opacity-0 invisible -translate-y-2'}`}>
                <div className="grid grid-cols-2 md:grid-cols-3">
                   <div className="border-r border-b md:border-b-0 border-zinc-800 p-2 bg-black/20">
                      <div className="text-[10px] font-black text-red-600 mb-2 px-3 pt-2 uppercase tracking-widest">Movies</div>
@@ -475,13 +527,13 @@ export default function App() {
             </div>
 
             <div className="flex w-full md:w-[400px] bg-zinc-900/80 border border-zinc-800 rounded-full shadow-inner overflow-hidden">
-               <button onClick={() => setSearchType(prev => prev === 'movie' ? 'series' : prev === 'series' ? 'anime' : 'movie')} className="flex items-center justify-center gap-1.5 px-3 min-w-[85px] text-xs font-bold text-zinc-300 bg-zinc-800/50 hover:bg-zinc-700 transition-colors border-r border-zinc-800 shrink-0">
+               <button onClick={() => { if (query.trim()) { searchEdit.current = true; listRequest.current += 1; } setSearchType(prev => prev === 'movie' ? 'series' : prev === 'series' ? 'anime' : 'movie'); }} className="flex items-center justify-center gap-1.5 px-3 min-w-[85px] text-xs font-bold text-zinc-300 bg-zinc-800/50 hover:bg-zinc-700 transition-colors border-r border-zinc-800 shrink-0">
                   {searchType === 'movie' && <><Film className="w-3.5 h-3.5 text-red-500" /> Movie</>}
                   {searchType === 'series' && <><TvIcon className="w-3.5 h-3.5 text-blue-500" /> TV</>}
                   {searchType === 'anime' && <><ZapIcon className="w-3.5 h-3.5 text-yellow-500" /> Anime</>}
                </button>
-               <div className="relative flex-1">
-                  <input type="text" value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search..." className="w-full bg-transparent text-white py-2.5 pl-4 pr-10 focus:outline-none placeholder-zinc-500 text-sm"/>
+               <div className="relative flex-1 min-w-0">
+                  <input type="text" value={query} onChange={handleSearchInput} placeholder="Search..." className="w-full bg-transparent text-white py-2.5 pl-4 pr-10 focus:outline-none placeholder-zinc-500 text-base md:text-sm" aria-label="Search titles"/>
                   {query && <button onClick={() => { setQuery(''); setDebouncedQuery(''); goHome(); }} className="absolute right-3 top-1/2 -translate-y-1/2 p-1 text-zinc-500 hover:text-white"><X className="w-4 h-4" /></button>}
                   {!query && <Search className="absolute right-4 top-1/2 -translate-y-1/2 w-4 h-4 text-zinc-500 pointer-events-none" />}
                </div>
@@ -489,13 +541,13 @@ export default function App() {
           </div>
         </nav>
 
-        <main className="max-w-[100vw] overflow-x-hidden mx-auto relative pt-40 pb-12">
+        <main className="max-w-[100vw] overflow-x-hidden mx-auto relative pt-6 md:pt-16 pb-12">
           
           {selectedMovie && (
             <div className="w-full max-w-7xl mx-auto mb-16 animate-in fade-in slide-in-from-bottom-8 duration-700 relative z-10 px-4 sm:px-6 lg:px-12">
               
               {(selectedMovie.Backdrop || selectedMovie.Poster !== 'N/A') && (
-                 <div className="absolute inset-0 -z-20 scale-110 blur-3xl opacity-30 pointer-events-none">
+                 <div className="hidden md:block absolute inset-0 -z-20 scale-110 blur-3xl opacity-30 pointer-events-none">
                     <img src={selectedMovie.Backdrop || selectedMovie.Poster} className="w-full h-full object-cover" alt="glow" />
                  </div>
               )}
@@ -506,7 +558,7 @@ export default function App() {
                     <span className="w-2 h-8 sm:h-10 bg-red-600 rounded-full shrink-0"></span>
                     {selectedMovie.Title} 
                   </div>
-                  <div className="flex items-center gap-3 text-zinc-400 font-medium text-lg sm:text-2xl mt-1 sm:mt-0">
+                  <div className="flex flex-wrap items-center gap-3 text-zinc-400 font-medium text-lg sm:text-2xl mt-1 sm:mt-0">
                     ({selectedMovie.Year})
                     <div className="flex items-center gap-1.5 bg-yellow-500/10 text-yellow-500 px-2.5 py-0.5 rounded-md text-sm sm:text-lg border border-yellow-500/20 shadow-sm ml-2">
                        <Star className="w-4 h-4 sm:w-5 sm:h-5" /> {selectedMovie.imdbRating}
@@ -514,7 +566,7 @@ export default function App() {
                     {selectedEpisodeData && <span className="ml-2 text-red-500 font-bold bg-red-950/50 px-3 py-1 rounded-full text-base sm:text-lg whitespace-nowrap">S{selectedEpisodeData.season_number} E{selectedEpisodeData.episode_number}</span>}
                   </div>
                 </h2>
-                <div className="flex items-center gap-2 self-start md:self-auto">
+                <div className="flex flex-wrap items-center gap-2 self-start md:self-auto">
                    <button onClick={handleShare} className="flex items-center justify-center gap-2 px-5 py-2.5 bg-zinc-800 hover:bg-zinc-700 text-white rounded-full transition-colors whitespace-nowrap font-medium border border-zinc-700 shadow-lg">
                      <ShareIcon className="w-4 h-4" /> <span>{shareText}</span>
                    </button>
@@ -539,29 +591,20 @@ export default function App() {
                      </div>
                   )}
                   
-                  <div className="relative w-full max-w-5xl mx-auto aspect-video bg-black rounded-2xl overflow-hidden shadow-[0_0_80px_rgba(229,9,20,0.15)] ring-1 ring-zinc-800 mb-8">
+                  <div className="relative w-full max-w-5xl mx-auto aspect-video bg-black rounded-lg sm:rounded-2xl overflow-hidden md:shadow-[0_0_80px_rgba(229,9,20,0.15)] ring-1 ring-zinc-800 mb-8">
                     <div className="absolute inset-0 flex items-center justify-center -z-10 bg-zinc-950">
                        <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-red-600"></div>
                     </div>
                     
-                    <div 
-                      key={selectedMovie.id + (selectedEpisodeData ? selectedEpisodeData.id : '') + (selectedMovie.isAnime ? animeAudio : '')}
-                      className="absolute inset-0 w-full h-full"
-                      dangerouslySetInnerHTML={{
-                        __html: `<iframe 
-                          src="${getIframeSrc()}" 
-                          class="w-full h-full" 
-                          frameborder="0" 
-                          allow="autoplay; fullscreen; picture-in-picture; encrypted-media" 
-                          allowfullscreen="true" 
-                          webkitallowfullscreen="true" 
-                          mozallowfullscreen="true" 
-                          title="Video Player"
-                          scrolling="no"
-                        ></iframe>`
-                      }}
-                    />
-                  </div>
+                     <iframe
+                       key={`${catalogKey(selectedMovie)}:${selectedEpisodeData?.id ?? ''}:${animeAudio}`}
+                       src={getIframeSrc()}
+                       className="absolute inset-0 w-full h-full border-0"
+                       allow="autoplay; fullscreen; picture-in-picture; encrypted-media"
+                       allowFullScreen
+                       title={`Video player: ${selectedMovie.Title}`}
+                     />
+                   </div>
                 </>
               )}
 
@@ -618,9 +661,9 @@ export default function App() {
                             </div>
                           </div>
 
-                          <div className="space-y-4 max-h-[700px] overflow-y-auto pr-3 custom-scrollbar">
+                          <div className="space-y-4 md:max-h-[700px] md:overflow-y-auto md:pr-3 custom-scrollbar">
                              {showEpisodes.map(episode => {
-                                const hasWatched = isWatched(selectedMovie.id, episode.id);
+                                const hasWatched = isWatched(selectedMovie, episode.id);
                                 return (
                                 <div key={episode.id} onClick={() => playEpisode(episode)}
                                   className={`flex flex-col md:flex-row gap-5 p-4 sm:p-5 rounded-2xl cursor-pointer transition-all duration-300 ${selectedEpisodeData?.id === episode.id ? 'bg-zinc-800 ring-2 ring-red-500 shadow-[0_10px_30px_rgba(229,9,20,0.2)] transform scale-[1.01]' : hasWatched ? 'bg-zinc-950/50 hover:bg-zinc-800/80 border border-zinc-800/50 opacity-80' : 'bg-zinc-950/80 hover:bg-zinc-800 border border-transparent hover:border-zinc-700'}`}
@@ -662,17 +705,17 @@ export default function App() {
                 </h3>
               )}
 
-              <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-4 sm:gap-6 gap-y-8 sm:gap-y-10">
+              <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-3 sm:gap-6 gap-y-5 sm:gap-y-10">
                 {movies.map((movie, index) => (
-                  <div key={`${movie.id}-${index}`} className="movie-card relative group cursor-pointer rounded-xl overflow-hidden bg-zinc-900 shadow-lg ring-1 ring-zinc-800" onClick={() => playMovie(movie)}>
+                  <div key={`${catalogKey(movie)}-${index}`} className="movie-card relative group cursor-pointer rounded-xl overflow-hidden bg-zinc-900 shadow-lg ring-1 ring-zinc-800" onClick={() => playMovie(movie)}>
                     <div className="aspect-[2/3] w-full relative">
                       {movie.Poster !== 'N/A' ? (<img src={movie.Poster} alt={movie.Title} className="w-full h-full object-cover" loading="lazy" />) : (<div className="w-full h-full flex flex-col items-center justify-center bg-zinc-950 text-zinc-700 p-4 text-center"><Film className="w-12 h-12 mb-2 opacity-30" /><span className="text-xs font-bold tracking-widest">NO POSTER</span></div>)}
                       <div className="absolute top-2 right-2 bg-black/60 backdrop-blur-md px-2 py-1 rounded-md flex items-center gap-1 border border-white/10 z-10 shadow-lg"><Star className="w-3.5 h-3.5 text-yellow-500" /><span className="text-white text-xs font-bold">{movie.imdbRating}</span></div>
-                      {isWatched(movie.id) && (<div className="absolute top-2 left-2 bg-black/60 backdrop-blur-md p-1.5 rounded-full border border-green-500/30 z-10 shadow-lg" title="Watched"><CheckCircle className="w-4 h-4 text-green-500" /></div>)}
+                      {isWatched(movie) && (<div className="absolute top-2 left-2 bg-black/60 backdrop-blur-md p-1.5 rounded-full border border-green-500/30 z-10 shadow-lg" title="Watched"><CheckCircle className="w-4 h-4 text-green-500" /></div>)}
                       <div className="poster-overlay absolute inset-0 flex flex-col items-center justify-center backdrop-blur-[2px]"><div className="w-14 h-14 bg-red-600 rounded-full flex items-center justify-center transform scale-50 group-hover:scale-100 transition-transform duration-300 shadow-[0_0_30px_rgba(229,9,20,0.8)]"><Play className="w-6 h-6 text-white ml-1 pl-0.5" fill="currentColor" /></div></div>
                     </div>
-                    <div className="p-4 bg-zinc-900">
-                      <h4 className="text-white font-bold truncate text-sm mb-1" title={movie.Title}>{movie.Title}</h4>
+                    <div className="p-2 sm:p-4 bg-zinc-900">
+                      <h4 className="text-white font-bold line-clamp-2 text-sm mb-1" title={movie.Title}>{movie.Title}</h4>
                       <div className="flex items-center justify-between"><p className="text-zinc-400 text-xs font-medium">{movie.Year}</p><span className={`text-[10px] font-black uppercase px-2 py-0.5 rounded-sm ${movie.isAnime ? 'bg-yellow-900/50 text-yellow-500' : movie.Type === 'series' ? 'bg-blue-900/50 text-blue-400' : 'bg-red-900/50 text-red-400'}`}>{movie.isAnime ? 'Anime' : movie.Type === 'series' ? 'TV' : 'Movie'}</span></div>
                     </div>
                   </div>
@@ -698,7 +741,7 @@ export default function App() {
                          <h3 className="text-xl sm:text-2xl font-black text-white mb-4 sm:mb-6 flex items-center gap-3 pl-2 sm:pl-4 border-l-4 border-red-600">Continue Watching</h3>
                          <div className="flex gap-4 sm:gap-5 overflow-x-auto pb-6 px-2 sm:px-4 snap-x snap-mandatory custom-scrollbar">
                            {watchedHistory.map((movie, index) => (
-                             <div key={`hist-${movie.id}-${index}`} className="movie-card flex-none w-44 sm:w-56 md:w-64 relative group cursor-pointer rounded-xl overflow-hidden bg-zinc-900 snap-start shadow-lg ring-1 ring-zinc-800" onClick={() => playMovie(movie)}>
+                             <div key={`hist-${catalogKey(movie)}-${index}`} className="movie-card flex-none w-44 sm:w-56 md:w-64 relative group cursor-pointer rounded-xl overflow-hidden bg-zinc-900 snap-start shadow-lg ring-1 ring-zinc-800" onClick={() => playMovie(movie)}>
                                <div className="aspect-[16/9] w-full relative">
                                  {movie.Poster !== 'N/A' ? (<img src={movie.Poster} alt={movie.Title} className="w-full h-full object-cover opacity-60 group-hover:opacity-100 transition-opacity" loading="lazy" />) : (<div className="w-full h-full flex flex-col items-center justify-center bg-zinc-950 text-zinc-700 p-4"><Film className="w-10 h-10 mb-2 opacity-30" /></div>)}
                                  <div className="absolute inset-0 flex flex-col justify-end p-3 bg-gradient-to-t from-black via-black/50 to-transparent"><h4 className="text-white font-bold truncate text-sm sm:text-base drop-shadow-md">{movie.Title}</h4><p className="text-zinc-300 text-xs font-medium flex items-center gap-1 mt-1"><Play className="w-3 h-3 text-red-500" fill="currentColor" /> {movie.isAnime ? 'Anime' : movie.Type === 'series' ? 'TV' : 'Movie'}</p></div>
@@ -716,15 +759,15 @@ export default function App() {
                          <h3 className="text-xl sm:text-2xl font-black text-white mb-4 sm:mb-6 flex items-center gap-3 pl-2 sm:pl-4 border-l-4 border-red-600">{category.title}</h3>
                          <div className="flex gap-4 sm:gap-5 overflow-x-auto pb-6 px-2 sm:px-4 snap-x snap-mandatory custom-scrollbar">
                            {category.movies.map((movie, index) => (
-                             <div key={`trend-${movie.id}-${index}`} className="movie-card flex-none w-36 sm:w-44 md:w-48 lg:w-56 relative group cursor-pointer rounded-xl overflow-hidden bg-zinc-900 snap-start shadow-lg ring-1 ring-zinc-800" onClick={() => playMovie(movie)}>
+                             <div key={`trend-${catalogKey(movie)}-${index}`} className="movie-card flex-none w-36 sm:w-44 md:w-48 lg:w-56 relative group cursor-pointer rounded-xl overflow-hidden bg-zinc-900 snap-start shadow-lg ring-1 ring-zinc-800" onClick={() => playMovie(movie)}>
                                <div className="aspect-[2/3] w-full relative">
                                  {movie.Poster !== 'N/A' ? (<img src={movie.Poster} alt={movie.Title} className="w-full h-full object-cover" loading="lazy" />) : (<div className="w-full h-full flex flex-col items-center justify-center bg-zinc-950 text-zinc-700 p-4"><Film className="w-10 h-10 mb-2 opacity-30" /></div>)}
                                  <div className="absolute top-2 right-2 bg-black/60 backdrop-blur-md px-2 py-1 rounded-md flex items-center gap-1 border border-white/10 z-10 shadow-lg"><Star className="w-3.5 h-3.5 text-yellow-500" /><span className="text-white text-xs font-bold">{movie.imdbRating}</span></div>
-                                 {isWatched(movie.id) && (<div className="absolute top-2 left-2 bg-black/60 backdrop-blur-md p-1.5 rounded-full border border-green-500/30 z-10 shadow-lg" title="Watched"><CheckCircle className="w-4 h-4 text-green-500" /></div>)}
+                                 {isWatched(movie) && (<div className="absolute top-2 left-2 bg-black/60 backdrop-blur-md p-1.5 rounded-full border border-green-500/30 z-10 shadow-lg" title="Watched"><CheckCircle className="w-4 h-4 text-green-500" /></div>)}
                                  <div className="poster-overlay absolute inset-0 flex flex-col items-center justify-center backdrop-blur-[2px]"><div className="w-12 h-12 bg-red-600 rounded-full flex items-center justify-center transform scale-50 group-hover:scale-100 transition-transform duration-300 shadow-[0_0_30px_rgba(229,9,20,0.8)]"><Play className="w-5 h-5 text-white ml-1" fill="currentColor" /></div></div>
                                </div>
                                <div className="p-3 sm:p-4 bg-zinc-900">
-                                 <h4 className="text-white font-bold truncate text-xs sm:text-sm mb-1">{movie.Title}</h4>
+                                 <h4 className="text-white font-bold line-clamp-2 text-xs sm:text-sm mb-1">{movie.Title}</h4>
                                  <div className="flex items-center justify-between"><p className="text-zinc-500 text-[10px] sm:text-xs font-medium">{movie.Year}</p><span className={`text-[9px] font-black uppercase px-1.5 py-0.5 rounded-sm ${movie.isAnime ? 'bg-yellow-900/50 text-yellow-500' : movie.Type === 'series' ? 'bg-blue-900/50 text-blue-400' : 'bg-red-900/50 text-red-400'}`}>{movie.isAnime ? 'Anime' : movie.Type === 'series' ? 'TV' : 'Movie'}</span></div>
                                </div>
                              </div>
@@ -737,23 +780,23 @@ export default function App() {
                    {homeGrid.length > 0 && (
                       <div className="w-full pt-8 border-t border-zinc-900">
                          <h3 className="text-xl sm:text-2xl font-black text-white mb-6 flex items-center gap-3 pl-2 sm:pl-4 border-l-4 border-red-600">Discover Feed</h3>
-                         <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-4 sm:gap-6 gap-y-8 sm:gap-y-10 px-2 sm:px-4">
+                         <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-3 sm:gap-6 gap-y-5 sm:gap-y-10 px-2 sm:px-4">
                             {homeGrid.map((movie, index) => (
-                               <div key={`disc-${movie.id}-${index}`} className="movie-card relative group cursor-pointer rounded-xl overflow-hidden bg-zinc-900 shadow-lg ring-1 ring-zinc-800" onClick={() => playMovie(movie)}>
+                               <div key={`disc-${catalogKey(movie)}-${index}`} className="movie-card relative group cursor-pointer rounded-xl overflow-hidden bg-zinc-900 shadow-lg ring-1 ring-zinc-800" onClick={() => playMovie(movie)}>
                                  <div className="aspect-[2/3] w-full relative">
                                    {movie.Poster !== 'N/A' ? (<img src={movie.Poster} alt={movie.Title} className="w-full h-full object-cover" loading="lazy" />) : (<div className="w-full h-full flex flex-col items-center justify-center bg-zinc-950 text-zinc-700 p-4"><Film className="w-10 h-10 mb-2 opacity-30" /></div>)}
                                    <div className="absolute top-2 right-2 bg-black/60 backdrop-blur-md px-2 py-1 rounded-md flex items-center gap-1 border border-white/10 z-10 shadow-lg"><Star className="w-3.5 h-3.5 text-yellow-500" /><span className="text-white text-xs font-bold">{movie.imdbRating}</span></div>
-                                   {isWatched(movie.id) && (<div className="absolute top-2 left-2 bg-black/60 backdrop-blur-md p-1.5 rounded-full border border-green-500/30 z-10 shadow-lg" title="Watched"><CheckCircle className="w-4 h-4 text-green-500" /></div>)}
+                                   {isWatched(movie) && (<div className="absolute top-2 left-2 bg-black/60 backdrop-blur-md p-1.5 rounded-full border border-green-500/30 z-10 shadow-lg" title="Watched"><CheckCircle className="w-4 h-4 text-green-500" /></div>)}
                                    <div className="poster-overlay absolute inset-0 flex flex-col items-center justify-center backdrop-blur-[2px]"><div className="w-12 h-12 bg-red-600 rounded-full flex items-center justify-center transform scale-50 group-hover:scale-100 transition-transform duration-300 shadow-[0_0_30px_rgba(229,9,20,0.8)]"><Play className="w-5 h-5 text-white ml-1" fill="currentColor" /></div></div>
                                  </div>
                                  <div className="p-3 sm:p-4 bg-zinc-900">
-                                   <h4 className="text-white font-bold truncate text-xs sm:text-sm mb-1">{movie.Title}</h4>
+                                   <h4 className="text-white font-bold line-clamp-2 text-xs sm:text-sm mb-1">{movie.Title}</h4>
                                    <div className="flex items-center justify-between"><p className="text-zinc-500 text-[10px] sm:text-xs font-medium">{movie.Year}</p></div>
                                  </div>
                                </div>
                             ))}
                          </div>
-                         {hasMore && (<div ref={lastElementRef} className="py-16 flex flex-col items-center justify-center"><div className="animate-spin rounded-full h-10 w-10 border-b-2 border-red-600 mb-4"></div><span className="text-zinc-500 font-bold tracking-widest uppercase text-xs">Loading More...</span></div>)}
+                         {homeHasMore && (<div ref={lastElementRef} className="py-16 flex flex-col items-center justify-center"><div className="animate-spin rounded-full h-10 w-10 border-b-2 border-red-600 mb-4"></div><span className="text-zinc-500 font-bold tracking-widest uppercase text-xs">Loading More...</span></div>)}
                       </div>
                    )}
                  </div>
