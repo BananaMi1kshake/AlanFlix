@@ -6,7 +6,7 @@ import { playbackHold } from '../src/catalog.js';
 const origin = 'https://player.example.invalid';
 const target = { id: 224377, Type: 'series' };
 
-test('the override is opt-in and the existing hold is retained by default', () => {
+test('an empty override configuration retains the existing hold', () => {
     assert.equal(getTvTestOverride(target, ''), null);
     assert.ok(playbackHold(target));
 });
