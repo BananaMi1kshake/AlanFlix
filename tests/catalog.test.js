@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mapTMDBItem, catalogKey, metadataType, routeType, matchesMetadata } from '../src/catalog.js';
+import { mapTMDBItem, catalogKey, metadataType, routeType, matchesMetadata, playbackHold } from '../src/catalog.js';
 
 test('TMDB trending TV uses the TV namespace despite a movie fallback', () => {
   const tv = mapTMDBItem({ id: 10, name: 'Test series', media_type: 'tv' });
@@ -23,4 +23,13 @@ test('metadata must match both identity and category', () => {
   assert.equal(matchesMetadata(movie, { id: 11, title: 'Another film' }), false);
   assert.equal(matchesMetadata(movie, { id: 10, name: 'Test series' }), false);
   assert.equal(matchesMetadata({ id: '10', Type: 'anime' }, { id: 10, name: 'Test series' }), true);
+});
+
+test('Harry Potter TV ID is held without affecting movies or other series', () => {
+  const show = mapTMDBItem({ id: 224377, name: 'Harry Potter', media_type: 'tv', first_air_date: '2026-12-25' });
+  assert.equal(catalogKey(show), 'series:224377');
+  assert.ok(playbackHold(show));
+  assert.ok(playbackHold({ id: '224377', Type: 'tv' }));
+  assert.equal(playbackHold({ id: 224377, Type: 'movie' }), null);
+  assert.equal(playbackHold({ id: 42, Type: 'series' }), null);
 });

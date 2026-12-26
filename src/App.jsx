@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
-import { mapTMDBItem, normalizeType, catalogKey, metadataType, routeType, matchesMetadata } from './catalog.js';
+import { mapTMDBItem, normalizeType, catalogKey, metadataType, routeType, matchesMetadata, playbackHold } from './catalog.js';
 
 // --- SVGs ---
 const Search = ({ className }) => (<svg className={className} xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><circle cx="11" cy="11" r="8"></circle><line x1="21" y1="21" x2="16.65" y2="16.65"></line></svg>);
@@ -425,6 +425,7 @@ export default function App() {
   };
 
   const playEpisode = (episode) => {
+     if (!selectedMovie || playbackHold(selectedMovie)) return;
      setSelectedEpisodeData(episode);
      markWatched({ ...selectedMovie, Title: `${selectedMovie.Title} (S${episode.season_number} E${episode.episode_number})`, epId: episode.id });
      window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -457,7 +458,7 @@ export default function App() {
   };
 
   const getIframeSrc = () => {
-    if (!selectedMovie) return '';
+    if (!selectedMovie || playbackHold(selectedMovie)) return '';
     const id = selectedMovie.id;
     let url = '';
     if (selectedMovie.Type === 'series') {
@@ -470,6 +471,7 @@ export default function App() {
     return url;
   };
 
+  const selectedPlaybackHold = selectedMovie ? playbackHold(selectedMovie) : null;
   const currentMovieGenres = Object.keys(EN_GENRES);
   const currentTvGenres = Object.keys(EN_TV_GENRES);
   const currentAnimeGenres = Object.keys(EN_ANIME_GENRES);
@@ -576,7 +578,19 @@ export default function App() {
                 </div>
               </div>
 
-              {(selectedMovie.Type !== 'series' || selectedEpisodeData) && (
+              {selectedPlaybackHold && (
+                <div role="status" className="mb-8 rounded-2xl border border-yellow-500/30 bg-zinc-900 p-5 sm:p-8">
+                  <div className="flex items-start gap-3">
+                    <AlertCircle className="w-6 h-6 shrink-0 text-yellow-500" />
+                    <div>
+                      <h3 className="text-lg font-bold text-white">Playback temporarily unavailable</h3>
+                      <p className="mt-2 text-sm sm:text-base text-zinc-300">{selectedPlaybackHold}</p>
+                      <p className="mt-2 text-sm text-zinc-400">Episode information is still available below.</p>
+                    </div>
+                  </div>
+                </div>
+              )}
+              {!selectedPlaybackHold && (selectedMovie.Type !== 'series' || selectedEpisodeData) && (
                 <>
                   {selectedMovie.isAnime && (
                      <div className="relative z-10 mb-4 flex items-center gap-2 bg-zinc-900/60 p-1.5 rounded-xl border border-white/5 backdrop-blur-md w-fit">
@@ -665,14 +679,14 @@ export default function App() {
                              {showEpisodes.map(episode => {
                                 const hasWatched = isWatched(selectedMovie, episode.id);
                                 return (
-                                <div key={episode.id} onClick={() => playEpisode(episode)}
-                                  className={`flex flex-col md:flex-row gap-5 p-4 sm:p-5 rounded-2xl cursor-pointer transition-all duration-300 ${selectedEpisodeData?.id === episode.id ? 'bg-zinc-800 ring-2 ring-red-500 shadow-[0_10px_30px_rgba(229,9,20,0.2)] transform scale-[1.01]' : hasWatched ? 'bg-zinc-950/50 hover:bg-zinc-800/80 border border-zinc-800/50 opacity-80' : 'bg-zinc-950/80 hover:bg-zinc-800 border border-transparent hover:border-zinc-700'}`}
+                                <div key={episode.id} onClick={selectedPlaybackHold ? undefined : () => playEpisode(episode)}
+                                  className={`flex flex-col md:flex-row gap-5 p-4 sm:p-5 rounded-2xl ${selectedPlaybackHold ? 'cursor-default' : 'cursor-pointer'} transition-all duration-300 ${selectedEpisodeData?.id === episode.id ? 'bg-zinc-800 ring-2 ring-red-500 shadow-[0_10px_30px_rgba(229,9,20,0.2)] transform scale-[1.01]' : hasWatched ? 'bg-zinc-950/50 hover:bg-zinc-800/80 border border-zinc-800/50 opacity-80' : 'bg-zinc-950/80 hover:bg-zinc-800 border border-transparent hover:border-zinc-700'}`}
                                 >
                                   <div className="w-full md:w-64 aspect-video bg-zinc-900 rounded-xl overflow-hidden shrink-0 relative group shadow-md">
                                     {episode.still_path ? (<img src={`${TMDB_IMG_BASE}${episode.still_path}`} alt={episode.name} className="w-full h-full object-cover opacity-80 group-hover:opacity-100 transition-opacity duration-300" loading="lazy" />) : (<div className="w-full h-full flex flex-col items-center justify-center text-zinc-700 bg-zinc-950"><Film className="w-8 h-8 mb-2" /><span className="text-xs font-bold uppercase">No Image</span></div>)}
-                                    <div className="absolute inset-0 flex items-center justify-center bg-black/50 opacity-0 group-hover:opacity-100 transition-opacity duration-300 backdrop-blur-[2px]">
+                                    {!selectedPlaybackHold && <div className="absolute inset-0 flex items-center justify-center bg-black/50 opacity-0 group-hover:opacity-100 transition-opacity duration-300 backdrop-blur-[2px]">
                                        <div className="w-12 h-12 bg-red-600 rounded-full flex items-center justify-center shadow-[0_0_20px_rgba(229,9,20,0.8)] transform scale-90 group-hover:scale-100 transition-transform"><Play className="w-6 h-6 text-white ml-1" fill="currentColor" /></div>
-                                    </div>
+                                    </div>}
                                   </div>
 
                                   <div className="flex-1 min-w-0 flex flex-col justify-center">

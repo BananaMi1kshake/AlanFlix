@@ -30,3 +30,13 @@ export function matchesMetadata(item, details) {
             ? typeof details.name === 'string'
             : typeof details.title === 'string');
 }
+
+// Provider mismatch reported 2026-12-26. Keep the TV catalog ID intact; remove
+// this hold only after the licensed provider confirms the correct series mapping.
+const playbackHolds = new Map([
+    ['series:224377', 'The video provider is currently returning the wrong title for this series. Playback is disabled until the source is corrected.'],
+]);
+
+export function playbackHold(item) {
+    return playbackHolds.get(catalogKey(item)) ?? null;
+}
