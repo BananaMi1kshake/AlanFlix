@@ -1,9 +1,10 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
-import { mapTMDBItem, normalizeType, catalogKey, metadataType, routeType, matchesMetadata, playbackHold } from './catalog.js';
-import { getTvTestOverride, getTvTestEpisodeUrl } from './playbackOverride.js';
+import { mapTMDBItem, normalizeType, catalogKey, metadataType, routeType, matchesMetadata } from './catalog.js';
+import { resolvePlayback, isAnimeTitle } from './playbackOverride.js';
 
-// Authorized title-specific test origin; explicitly set the environment variable to '' to disable it.
-const TEST_PLAYER_ORIGIN = import.meta.env.VITE_AUTHORIZED_TV_TEST_ORIGIN ?? 'https://bingeapi.st';
+// The approved film/TV player is the default; the anime player remains separate.
+// The previous test configuration also works as a rollback switch.
+const PRIMARY_PLAYER_ORIGIN = import.meta.env.VITE_AUTHORIZED_PLAYER_ORIGIN ?? import.meta.env.VITE_AUTHORIZED_TV_TEST_ORIGIN ?? 'https://bingeapi.st';
 
 // --- SVGs ---
 const Search = ({ className }) => (<svg className={className} xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><circle cx="11" cy="11" r="8"></circle><line x1="21" y1="21" x2="16.65" y2="16.65"></line></svg>);
@@ -88,7 +89,7 @@ export default function App() {
   const [watchedHistory, setWatchedHistory] = useState(() => {
      try { 
        const data = JSON.parse(localStorage.getItem('alanflix_history')); 
-       return Array.isArray(data) ? data.filter(m => m && m.id).map(m => ({ ...m, Type: normalizeType(m.Type) })) : [];
+       return Array.isArray(data) ? data.filter(m => m && m.id).map(m => ({ ...m, isAnime: isAnimeTitle(m), Type: normalizeType(m.Type) })) : [];
      } catch { return []; }
   });
 
@@ -362,12 +363,12 @@ export default function App() {
     searchEdit.current = false;
     const token = ++selectionRequest.current;
     episodeRequest.current += 1;
-    const movie = { ...rawMovie, Type: normalizeType(rawMovie.Type) };
+    const movie = { ...rawMovie, isAnime: isAnimeTitle(rawMovie), Type: normalizeType(rawMovie.Type) };
     setSelectedMovie(movie); setIsHome(false); setSelectedEpisodeData(null); setAnimeAudio('sub');
     setMovieDetails(null); setRecommendations([]); setShowEpisodes([]); setShowSeasons([]);
     setSelectedSeason(1); setLoadingEpisodes(movie.Type === 'series'); setIsBrowseOpen(false);
 
-    if (movie.Type !== 'series') { markWatched(movie); }
+    if (movie.Type !== 'series' && resolvePlayback(movie, null, PRIMARY_PLAYER_ORIGIN).url) { markWatched(movie); }
     window.scrollTo({ top: 0, behavior: 'instant' });
     if (!skipUrlUpdate) updateURL({ v: movie.id, type: routeType(movie) });
 
@@ -430,8 +431,7 @@ export default function App() {
 
   const playEpisode = (episode) => {
      if (!selectedMovie) return;
-     const testOverride = getTvTestOverride(selectedMovie, TEST_PLAYER_ORIGIN);
-     if (testOverride ? !getTvTestEpisodeUrl(testOverride, episode) : playbackHold(selectedMovie)) return;
+     if (!resolvePlayback(selectedMovie, episode, PRIMARY_PLAYER_ORIGIN, animeAudio).url) return;
      setSelectedEpisodeData(episode);
      markWatched({ ...selectedMovie, Title: `${selectedMovie.Title} (S${episode.season_number} E${episode.episode_number})`, epId: episode.id });
      window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -463,25 +463,8 @@ export default function App() {
      }
   };
 
-  const getIframeSrc = () => {
-    if (!selectedMovie) return '';
-    const testOverride = getTvTestOverride(selectedMovie, TEST_PLAYER_ORIGIN);
-    if (testOverride) return getTvTestEpisodeUrl(testOverride, selectedEpisodeData) || '';
-    if (playbackHold(selectedMovie)) return '';
-    const id = selectedMovie.id;
-    let url = '';
-    if (selectedMovie.Type === 'series') {
-         if (!selectedEpisodeData) return '';
-        url = `https://vidly.pro/embed/tv/${id}/${selectedEpisodeData.season_number}/${selectedEpisodeData.episode_number}`;
-    } else {
-        url = `https://vidly.pro/embed/movie/${id}`;
-    }
-    if (selectedMovie.isAnime) url += `?type=${animeAudio}`;
-    return url;
-  };
-
-  const selectedTestOverride = selectedMovie ? getTvTestOverride(selectedMovie, TEST_PLAYER_ORIGIN) : null;
-  const selectedPlaybackHold = selectedMovie && !selectedTestOverride ? playbackHold(selectedMovie) : null;
+  const selectedPlayback = resolvePlayback(selectedMovie, selectedEpisodeData, PRIMARY_PLAYER_ORIGIN, animeAudio);
+  const selectedPlaybackHold = selectedPlayback.reason;
   const currentMovieGenres = Object.keys(EN_GENRES);
   const currentTvGenres = Object.keys(EN_TV_GENRES);
   const currentAnimeGenres = Object.keys(EN_ANIME_GENRES);
@@ -595,17 +578,12 @@ export default function App() {
                     <div>
                       <h3 className="text-lg font-bold text-white">Playback temporarily unavailable</h3>
                       <p className="mt-2 text-sm sm:text-base text-zinc-300">{selectedPlaybackHold}</p>
-                      <p className="mt-2 text-sm text-zinc-400">Episode information is still available below.</p>
+                      {selectedMovie.Type === 'series' && <p className="mt-2 text-sm text-zinc-400">Episode information is still available below.</p>}
                     </div>
                   </div>
                 </div>
               )}
-              {selectedTestOverride && (
-                <div role="status" className="mb-4 rounded-xl border border-zinc-700 bg-zinc-900 px-4 py-3 text-sm text-zinc-300">
-                  Test playback source active for this series. Select an episode and press play.
-                </div>
-              )}
-              {!selectedPlaybackHold && (selectedMovie.Type !== 'series' || selectedEpisodeData) && getIframeSrc() && (
+              {!selectedPlaybackHold && selectedPlayback.url && (
                 <>
                   {selectedMovie.isAnime && (
                      <div className="relative z-10 mb-4 flex items-center gap-2 bg-zinc-900/60 p-1.5 rounded-xl border border-white/5 backdrop-blur-md w-fit">
@@ -626,8 +604,8 @@ export default function App() {
                     </div>
                     
                      <iframe
-                       key={`${catalogKey(selectedMovie)}:${selectedEpisodeData?.id ?? ''}:${animeAudio}`}
-                       src={getIframeSrc()}
+                       key={selectedPlayback.url}
+                       src={selectedPlayback.url}
                        className="absolute inset-0 w-full h-full border-0"
                        allow="autoplay; fullscreen; picture-in-picture; encrypted-media"
                        allowFullScreen
