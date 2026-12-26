@@ -1,5 +1,9 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { mapTMDBItem, normalizeType, catalogKey, metadataType, routeType, matchesMetadata, playbackHold } from './catalog.js';
+import { getTvTestOverride, getTvTestEpisodeUrl } from './playbackOverride.js';
+
+// The provider's origin is deliberately kept out of source control.
+const TEST_PLAYER_ORIGIN = import.meta.env.VITE_AUTHORIZED_TV_TEST_ORIGIN || '';
 
 // --- SVGs ---
 const Search = ({ className }) => (<svg className={className} xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><circle cx="11" cy="11" r="8"></circle><line x1="21" y1="21" x2="16.65" y2="16.65"></line></svg>);
@@ -425,7 +429,9 @@ export default function App() {
   };
 
   const playEpisode = (episode) => {
-     if (!selectedMovie || playbackHold(selectedMovie)) return;
+     if (!selectedMovie) return;
+     const testOverride = getTvTestOverride(selectedMovie, TEST_PLAYER_ORIGIN);
+     if (testOverride ? !getTvTestEpisodeUrl(testOverride, episode) : playbackHold(selectedMovie)) return;
      setSelectedEpisodeData(episode);
      markWatched({ ...selectedMovie, Title: `${selectedMovie.Title} (S${episode.season_number} E${episode.episode_number})`, epId: episode.id });
      window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -458,7 +464,10 @@ export default function App() {
   };
 
   const getIframeSrc = () => {
-    if (!selectedMovie || playbackHold(selectedMovie)) return '';
+    if (!selectedMovie) return '';
+    const testOverride = getTvTestOverride(selectedMovie, TEST_PLAYER_ORIGIN);
+    if (testOverride) return getTvTestEpisodeUrl(testOverride, selectedEpisodeData) || '';
+    if (playbackHold(selectedMovie)) return '';
     const id = selectedMovie.id;
     let url = '';
     if (selectedMovie.Type === 'series') {
@@ -471,7 +480,8 @@ export default function App() {
     return url;
   };
 
-  const selectedPlaybackHold = selectedMovie ? playbackHold(selectedMovie) : null;
+  const selectedTestOverride = selectedMovie ? getTvTestOverride(selectedMovie, TEST_PLAYER_ORIGIN) : null;
+  const selectedPlaybackHold = selectedMovie && !selectedTestOverride ? playbackHold(selectedMovie) : null;
   const currentMovieGenres = Object.keys(EN_GENRES);
   const currentTvGenres = Object.keys(EN_TV_GENRES);
   const currentAnimeGenres = Object.keys(EN_ANIME_GENRES);
@@ -590,7 +600,12 @@ export default function App() {
                   </div>
                 </div>
               )}
-              {!selectedPlaybackHold && (selectedMovie.Type !== 'series' || selectedEpisodeData) && (
+              {selectedTestOverride && (
+                <div role="status" className="mb-4 rounded-xl border border-zinc-700 bg-zinc-900 px-4 py-3 text-sm text-zinc-300">
+                  Test playback source active for this series. Select an episode and press play.
+                </div>
+              )}
+              {!selectedPlaybackHold && (selectedMovie.Type !== 'series' || selectedEpisodeData) && getIframeSrc() && (
                 <>
                   {selectedMovie.isAnime && (
                      <div className="relative z-10 mb-4 flex items-center gap-2 bg-zinc-900/60 p-1.5 rounded-xl border border-white/5 backdrop-blur-md w-fit">
