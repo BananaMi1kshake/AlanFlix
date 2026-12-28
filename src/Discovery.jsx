@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { catalogKey, mapTMDBItem, metadataType } from './catalog.js';
+import { clockTime,viewingKey } from './features.js';
 import { collectionTitles, recommendationSeed, releaseWindow, released, uniqueTitles, upcomingTitles } from './discovery.js';
 
 const mediaLabel = item => item.isAnime ? 'Anime' : item.Type === 'series' ? 'Series' : 'Film';
@@ -39,10 +40,11 @@ export function Shelf({title,items,onOpen,onSave,isSaved,canSave,isWatched,detai
  <div className="af-rail" ref={rail}>{uniqueTitles(items).map(item=><TitleCard key={catalogKey(item)} item={item} onOpen={onOpen} onSave={onSave} saved={isSaved?.(item)} canSave={canSave} watched={isWatched?.(item)} upcoming={upcoming||!released(item)}/>)}</div>
  </section>;
 }
-function ContinueShelf({history,onOpen,onRemove,onLibrary}) {
+function ContinueShelf({history,features,onOpen,onRemove,onLibrary}) {
+ history=(history||[]).filter(item=>!features?.viewing?.[viewingKey(item)]?.completed);
  if(!history?.length)return null;
  return <section className="af-section"><SectionHeading title="Continue watching"><button className="af-text-button" onClick={onLibrary}>My library →</button></SectionHeading>
- <div className="af-history-rail">{history.map((item,i)=><article key={catalogKey(item)+':'+(item.epId||'')+':'+i} className="af-history-card"><button className="af-history-open" onClick={()=>onOpen(item)}><Art item={item} wide/><div className="af-history-copy"><span className="af-history-play">▶</span><div><strong>{item.Title}</strong><span>{item.epId?'Resume episode':'Open title'}</span></div></div></button><button className="af-history-remove" aria-label={'Remove '+item.Title+' from history'} onClick={()=>onRemove(item)}>×</button></article>)}</div>
+ <div className="af-history-rail">{history.map((item,i)=><article key={catalogKey(item)+':'+(item.epId||'')+':'+i} className="af-history-card"><button className="af-history-open" onClick={()=>onOpen(item)}><Art item={item} wide/><div className="af-history-copy"><span className="af-history-play">▶</span><div><strong>{item.Title}</strong><span>{features?.viewing?.[viewingKey(item)]?.seconds>0?'Saved at '+clockTime(features.viewing[viewingKey(item)].seconds):item.epId?'Resume episode':'Open title'}</span></div></div></button><button className="af-history-remove" aria-label={'Remove '+item.Title+' from history'} onClick={()=>onRemove(item)}>×</button></article>)}</div>
  </section>;
 }
 function Featured({items,onOpen,onSave,isSaved,canSave}) {
@@ -73,7 +75,7 @@ function useMetadata(url,transform) {
  },[url]);
  return state;
 }
-export function HomeView({homeData,homeGrid,history,watchlist,loading,loadingMore,hasMore,lastElementRef,onOpen,onSave,canSave,isSaved,isWatched,onRemove,onLibrary,apiBase,social,onRetry}) {
+export function HomeView({homeData,homeGrid,history,features,watchlist,loading,loadingMore,hasMore,lastElementRef,onOpen,onSave,canSave,isSaved,isWatched,onRemove,onLibrary,apiBase,social,onRetry}) {
  const [filter,setFilter]=useState('all');
  const seed=recommendationSeed(history);
  const seedTitle=seed?.Title?.replace(/ \(S\d+ E\d+\)$/,'');
@@ -88,7 +90,7 @@ export function HomeView({homeData,homeGrid,history,watchlist,loading,loadingMor
  return <div className="af-home">
  <div className="af-home-top"><h1 className="af-page-title">Discover</h1><div className="af-filter" aria-label="Browse category">{[['all','All'],['movie','Films'],['series','Series'],['anime','Anime']].map(([value,label])=><button key={value} aria-pressed={filter===value} className={filter===value?'active':''} onClick={()=>setFilter(value)}>{label}</button>)}</div></div>
  {loading&&!featured.length?<div className="af-skeleton" aria-label="Loading featured titles"><div/><div/></div>:<Featured items={featured} {...props}/>}
- <ContinueShelf history={history} onOpen={onOpen} onRemove={onRemove} onLibrary={onLibrary}/>
+ <ContinueShelf history={history} features={features} onOpen={onOpen} onRemove={onRemove} onLibrary={onLibrary}/>
  {filter==='all'&&watchlist?.length>0&&<Shelf title="From your watchlist" items={watchlist.slice(0,15)} {...props}/>}
  {filter==='all'&&rec.data?.length>0&&<Shelf title={'More like '+seedTitle} items={rec.data} detail="Based on your most recently opened title" {...props}/>}
  {categories.map(c=><Shelf key={c.title} title={c.title} items={c.movies} {...props}/>)}

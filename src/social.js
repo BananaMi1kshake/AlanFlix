@@ -40,3 +40,11 @@ export function socialError(error) {
     ? 'Social access is not enabled. Ask the site owner to publish the updated Firestore rules.'
     : 'Could not connect to the social library. Please retry.';
 }
+
+export function sharingOptions(row) {
+ return {shareHistory:row?row.shareHistory!==false:false,shareWatchlist:row?row.shareWatchlist!==false:false,bio:String(row?.bio||'').slice(0,240),accent:['red','blue','green','gold','violet'].includes(row?.accent)?row.accent:'red'};
+}
+export function privateSnapshot(user,history,watchlist,options){
+ const settings=sharingOptions(options),snapshot=shareSnapshot(user,settings.shareHistory?history:[],settings.shareWatchlist?watchlist:[]);
+ return {...snapshot,...settings};
+}

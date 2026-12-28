@@ -19,7 +19,9 @@ export function mapTMDBItem(item, defaultType = 'movie') {
         Type: normalizeType(item.media_type || defaultType),
         imdbRating: item.vote_average ? item.vote_average.toFixed(1) : 'N/A',
         Overview: item.overview || '',
-        isAnime: Boolean(isAnime)
+        isAnime: Boolean(isAnime),
+        genreIds: item.genre_ids || item.genres?.map(g=>g.id) || [],
+        releaseDate: item.release_date || item.first_air_date || ''
     };
 }
 

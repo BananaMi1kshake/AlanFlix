@@ -1,8 +1,10 @@
 import React, { useEffect, useState, useRef } from 'react';
 import { connectFirebase } from './firebaseClient.js';
-import { interactionGroups, isRating, isComment, socialError, shareSnapshot, timestampMillis } from './social.js';
+import { interactionGroups, isRating, isComment, socialError, shareSnapshot, timestampMillis, privateSnapshot, sharingOptions } from './social.js';
 import { Art } from './Discovery.jsx';
-import { catalogKey } from './catalog.js';
+import { communityPicks } from './features.js';
+import { Shelf } from './Discovery.jsx';
+import { catalogKey, mapTMDBItem, metadataType, matchesMetadata } from './catalog.js';
 
 function useRows(method, key, enabled) {
   const empty = method === 'observeShared' ? null : [];
@@ -90,33 +92,41 @@ export function TitleSocial({item,user,onProfile}) {
  </section>;
 }
 export function ShareSettings({library}) {
- const user=library.user;
- const state=useRows('observeShared',user?.uid,!!user);
- const [busy,setBusy]=useState(false),[error,setError]=useState('');
+ const user=library.user,state=useRows('observeShared',user?.uid,!!user);
+ const [busy,setBusy]=useState(false),[error,setError]=useState(''),[draft,setDraft]=useState(sharingOptions(null));
  const revision=useRef('');
- useEffect(()=>{revision.current='';},[user?.uid,!!state.rows]);
- const snapshot=user&&library.status==='ready' ? shareSnapshot(user,library.history,library.watchlist):null;
+ const stored=state.rows?JSON.stringify(privateSnapshot(user||{uid:''},state.rows.watchHistory,state.rows.watchlist,state.rows)):'';
+ useEffect(()=>{setDraft(sharingOptions(state.rows));revision.current='';},[user?.uid,JSON.stringify(sharingOptions(state.rows))]);
+ const snapshot=user&&library.status==='ready'&&state.rows?privateSnapshot(user,library.history,library.watchlist,state.rows):null;
  const signature=snapshot?JSON.stringify(snapshot):'';
- const stored=state.rows?JSON.stringify(shareSnapshot(user || {uid:''},state.rows.watchHistory,state.rows.watchlist)):'';
  useEffect(()=>{
-   if(!user||state.loading||state.error||!state.rows||!snapshot||signature===stored||revision.current===signature)return;
+   if(!user||state.loading||state.error||!snapshot||signature===stored||revision.current===signature)return;
    revision.current=signature;
-   connectFirebase().then(api=>api.syncShared(user,library.history,library.watchlist)).catch(e=>setError(socialError(e)));
+   connectFirebase().then(api=>api.syncShared(user,library.history,library.watchlist)).catch(e=>{revision.current='';setError(socialError(e));});
  },[signature,stored,state.loading,state.error,user?.uid]);
- async function toggle(){
-  if(!user||busy)return;setBusy(true);setError('');
-  try{const api=await connectFirebase();if(state.rows)await api.unshare(user);else await api.publishShared(user,library.history,library.watchlist);}
-  catch(e){setError(socialError(e));}
-  finally{setBusy(false);}
+ async function save(remove=false){
+   if(!user||busy||library.status!=='ready')return;setBusy(true);setError('');
+   try{const api=await connectFirebase();if(remove)await api.unshare(user);else await api.publishShared(user,library.history,library.watchlist,draft);}
+   catch(e){setError(socialError(e));}finally{setBusy(false);}
  }
  if(!user)return null;
- return <div className="af-surface af-sharing">
- <h3 className="font-semibold">Profile sharing</h3><p className="text-sm text-zinc-400 mt-1">Share your watchlist and recent history with signed-in members. Ratings and comments are already visible to members.</p>
+ return <details className="af-surface af-sharing"><summary className="cursor-pointer font-semibold">Profile & privacy</summary><p className="text-sm text-zinc-400 mt-2">Choose what signed-in members see. Ratings and comments remain visible to members. Private library sections are omitted from the shared profile.</p>
  <Status state={state} empty=""/>{error&&<p role="alert" className="text-sm text-yellow-200">{error}</p>}
- <button onClick={toggle} disabled={busy||state.loading||!!state.error||(!state.rows&&library.status!=='ready')} className="mt-3 px-4 py-2 rounded-lg min-h-[44px] bg-zinc-700 text-white disabled:opacity-50">{state.rows?'Stop sharing library':'Share my library'}</button>
- </div>;
+ <div className="af-settings-fields"><label><input type="checkbox" checked={draft.shareHistory} onChange={e=>setDraft({...draft,shareHistory:e.target.checked})}/> Share recent viewing</label><label><input type="checkbox" checked={draft.shareWatchlist} onChange={e=>setDraft({...draft,shareWatchlist:e.target.checked})}/> Share watchlist</label>
+ <label>Profile bio<textarea maxLength={240} rows={2} value={draft.bio} onChange={e=>setDraft({...draft,bio:e.target.value})}/></label>
+ <label>Profile accent<select value={draft.accent} onChange={e=>setDraft({...draft,accent:e.target.value})}>{['red','blue','green','gold','violet'].map(v=><option key={v}>{v}</option>)}</select></label></div>
+ <div className="flex gap-2 flex-wrap"><button className="af-primary" disabled={busy||state.loading||!!state.error||library.status!=='ready'} onClick={()=>save()}>{state.rows?'Save profile & privacy':'Publish profile'}</button>{state.rows&&<button className="af-secondary" disabled={busy||state.loading} onClick={()=>save(true)}>Remove shared profile</button>}</div></details>;
 }
-export function ProfileDialog({entry,user,onClose,onProfile,onTitle,onItem}) {
+export function CommunityRecommendations({ user,apiBase,following=[],...props }) {
+ const state=useRows(following.length?'observeFollowedRatings':'observeCommunityRatings',following.length?JSON.stringify(following):null,!!user);
+ const [titles,setTitles]=useState([]);
+ const picks=communityPicks(state.rows,user?.uid);
+ const signature=picks.map(p=>p.movieType+':'+p.movieId).join(',');
+ useEffect(()=>{let active=true;const abort=new AbortController();setTitles([]);if(!user)return;
+ Promise.allSettled(picks.map(async p=>{const response=await fetch(apiBase+'/'+metadataType(p.movieType)+'/'+p.movieId+'?language=en-US',{signal:abort.signal});const raw=await response.json();if(!response.ok||!matchesMetadata({id:p.movieId,Type:p.movieType},raw))throw Error();return mapTMDBItem(raw,p.movieType);})).then(rows=>{if(active)setTitles(rows.filter(r=>r.status==='fulfilled').map(r=>r.value));});return()=>{active=false;abort.abort();};},[signature,user?.uid,apiBase]);
+ return <Shelf title={following.length?"Recommended by people you follow":"Community favorites"} detail={following.length?"Rated 4 stars or higher by followed members":"Rated 4 stars or higher by other members"} items={titles} {...props}/>;
+}
+export function ProfileDialog({entry,user,library,onClose,onProfile,onTitle,onItem}) {
  const shared=useRows('observeShared',entry.userId,!!user);
  const activity=useRows('observeProfileActivity',entry.userId,!!user);
  const feed=useRows('observeProfileFeed',entry.userId,!!user);
@@ -124,9 +134,9 @@ export function ProfileDialog({entry,user,onClose,onProfile,onTitle,onItem}) {
  useEffect(()=>{const fn=e=>{if(e.key==='Escape')onClose();};window.addEventListener('keydown',fn);return()=>window.removeEventListener('keydown',fn);},[onClose]);
  return <div className="fixed inset-0 z-[100] bg-black/80 p-3 sm:p-8 flex justify-center items-start overflow-y-auto" onClick={onClose}>
  <section role="dialog" aria-modal="true" aria-label={name+' profile'} className="af-profile-dialog" onClick={e=>e.stopPropagation()}>
- <div className="flex items-center justify-between gap-3 mb-5"><div className="flex items-center gap-3"><Avatar entry={shared.rows||entry}/><h2 className="text-2xl font-bold">{name}</h2></div><button autoFocus onClick={onClose} className="px-3 py-2 rounded-lg bg-zinc-800">Close</button></div>
- <Status state={shared} empty=""/>{!shared.loading&&!shared.error&&!shared.rows&&<p className="text-zinc-400 text-sm mb-5">This member has not shared their library.</p>}
- {shared.rows&&[['Watchlist',shared.rows.watchlist],['Recently viewed',shared.rows.watchHistory]].map(([label,rows])=><div key={label} className="mb-6"><h3 className="font-bold text-lg mb-2">{label}</h3><div className="grid grid-cols-2 sm:grid-cols-4 gap-3">{(Array.isArray(rows)?rows:[]).map((item,i)=><button key={catalogKey(item)+':'+i} onClick={()=>{onClose();onItem(item);}} className="text-left rounded-lg bg-zinc-950 overflow-hidden"><Art item={item}/><span className="block p-3 text-sm">{item.Title}</span></button>)}</div>{!rows?.length&&<p className="text-zinc-400 text-sm">No titles yet.</p>}</div>)}
+ <div className="flex items-center justify-between gap-3 mb-5"><div className="flex items-center gap-3"><Avatar entry={shared.rows||entry}/><h2 className="text-2xl font-bold" data-accent={sharingOptions(shared.rows).accent}>{name}</h2></div><button autoFocus onClick={onClose} className="px-3 py-2 rounded-lg bg-zinc-800">Close</button></div>
+ {shared.rows?.bio&&<p className="mb-4 whitespace-pre-wrap break-words text-zinc-300">{shared.rows.bio}</p>}{entry.userId!==user?.uid&&<button className="af-secondary mb-4" disabled={library.status!=='ready'} onClick={()=>library.mutateExtras('toggleFollow',{uid:entry.userId})}>{library.features?.following?.includes(entry.userId)?'✓ Following · unfollow':'Follow profile'}</button>}<Status state={shared} empty=""/>{!shared.loading&&!shared.error&&!shared.rows&&<p className="text-zinc-400 text-sm mb-5">This member has not shared their library.</p>}
+ {shared.rows&&[['Watchlist',shared.rows.watchlist],['Recently viewed',shared.rows.watchHistory]].filter(([label])=>label==='Watchlist'?shared.rows.shareWatchlist!==false:shared.rows.shareHistory!==false).map(([label,rows])=><div key={label} className="mb-6"><h3 className="font-bold text-lg mb-2">{label}</h3><div className="grid grid-cols-2 sm:grid-cols-4 gap-3">{(Array.isArray(rows)?rows:[]).map((item,i)=><button key={catalogKey(item)+':'+i} onClick={()=>{onClose();onItem(item);}} className="text-left rounded-lg bg-zinc-950 overflow-hidden"><Art item={item}/><span className="block p-3 text-sm">{item.Title}</span></button>)}</div>{!rows?.length&&<p className="text-zinc-400 text-sm">No titles yet.</p>}</div>)}
  <h3 className="text-lg font-bold mb-3">Ratings and comments</h3><Status state={activity} empty={!activity.rows.length?'No activity yet.':''}/>
  <div className="space-y-2">{activity.rows.filter(r=>isRating(r)||isComment(r)).map(row=>{const names=[...new Set(feed.rows.filter(f=>f.movieId===row.movieId&&(!row.movieType||f.movieType===row.movieType)).map(f=>f.movieTitle).filter(Boolean))];return <Interaction key={row.id} row={{...row,movieTitle:row.movieTitle||(names.length===1?names[0]:undefined)}} showTitle onTitle={onTitle} onProfile={onProfile}/>;})}</div>
  </section></div>;

@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { libraryReadError } from './libraryStatus.js';
 import { connectFirebase } from './firebaseClient.js';
+import { extras, readExtras, updateExtras } from './features.js';
 import { changeLibrary, items, readGuest, writeGuest } from './library.js';
 
 export function useLibrary() {
   const [state, setState] = useState(() => ({
-    status: 'connecting', user: null, history: readGuest(localStorage), watchlist: [], error: ''
+    status: 'connecting', user: null, history: readGuest(localStorage), watchlist: [], features: readExtras(localStorage), error: ''
   }));
   const current = useRef(state);
   const client = useRef(null);
@@ -27,11 +28,11 @@ export function useLibrary() {
         clearTimeout(readTimer);
         if (!active) return;
         if (!user) {
-          change({ status: 'guest', user: null, history: readGuest(localStorage), watchlist: [], error: '' });
+          change({ status: 'guest', user: null, history: readGuest(localStorage), watchlist: [], features: readExtras(localStorage), error: '' });
           return;
         }
         // Never write on login; wait for the existing account document.
-        change({ status: 'loading', user, history: [], watchlist: [], error: '' });
+        change({ status: 'loading', user, history: [], watchlist: [], features: extras(), error: '' });
         const fail = error => {
           if (!active || token !== version) return;
           clearTimeout(readTimer);
@@ -44,7 +45,7 @@ export function useLibrary() {
           if (active && token === version) {
             clearTimeout(readTimer);
             change({
-              status: 'ready', history: items(data.watchHistory), watchlist: items(data.watchlist), error: ''
+              status: 'ready', history: items(data.watchHistory), watchlist: items(data.watchlist), features: extras(data.features), error: ''
             });
           }
         }, fail);
@@ -66,6 +67,16 @@ export function useLibrary() {
     try { await client.current.mutate(snapshot.user, operation, item); }
     catch { if (current.current.user?.uid === snapshot.user.uid) change({ error: 'Could not save the change. Please retry.' }); }
   }, [change]);
+  const mutateExtras = useCallback(async(action,payload)=>{
+    const snapshot=current.current;
+    try {
+      if(snapshot.status==='guest'||(snapshot.status==='offline'&&!snapshot.user)){
+        const features=updateExtras(snapshot.features,action,payload);localStorage.setItem('alanflix_features',JSON.stringify(features));change({features,error:''});return true;
+      }
+      if(snapshot.status!=='ready'||!snapshot.user)return false;
+      await client.current.mutateExtras(snapshot.user,action,payload);return true;
+    }catch(e){if(current.current.user?.uid===snapshot.user?.uid)change({error:e.message?.startsWith('Choose')||e.message?.startsWith('This list')?e.message:'Could not save your viewing tools. Please retry.'});return false;}
+  },[change]);
   const authAction = async (action) => {
     if (!client.current || busy) return;
     setBusy(true);
@@ -74,7 +85,7 @@ export function useLibrary() {
     finally { setBusy(false); }
   };
   return {
-    ...state, busy, mutate, signIn: () => authAction('signIn'), signOut: () => authAction('signOut'),
+    ...state, busy, mutate, mutateExtras, signIn: () => authAction('signIn'), signOut: () => authAction('signOut'),
     retry: () => setAttempt(n => n + 1)
   };
 }

@@ -18,7 +18,12 @@ service cloud.firestore {
     match /shared_profiles/{userId} {
       allow get: if signedIn();
       allow create, update: if owner(userId) && identity(request.resource.data)
-        && request.resource.data.keys().hasOnly(['userId','username','userPhoto','watchHistory','watchlist'])
+        && request.resource.data.keys().hasOnly(['userId','username','userPhoto','watchHistory','watchlist','shareHistory','shareWatchlist','bio','accent'])
+        && request.resource.data.shareHistory is bool && request.resource.data.shareWatchlist is bool
+        && request.resource.data.bio is string && request.resource.data.bio.size() <= 240
+        && request.resource.data.accent in ['red','blue','green','gold','violet']
+        && (request.resource.data.shareHistory || request.resource.data.watchHistory.size() == 0)
+        && (request.resource.data.shareWatchlist || request.resource.data.watchlist.size() == 0)
         && request.resource.data.watchHistory is list && request.resource.data.watchHistory.size() <= 50
         && request.resource.data.watchlist is list && request.resource.data.watchlist.size() <= 50;
       allow delete: if owner(userId);

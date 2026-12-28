@@ -2,7 +2,9 @@ import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { mapTMDBItem, mapSearchResults, normalizeType, catalogKey, metadataType, routeType, matchesMetadata } from './catalog.js';
 import { released } from './discovery.js';
 import { HomeView, TitleCard, Shelf, CollectionShelf, Art } from './Discovery.jsx';
-import { SocialFeed, TitleSocial, ShareSettings, ProfileDialog } from './Social.jsx';
+import { SocialFeed, TitleSocial, ShareSettings, ProfileDialog, CommunityRecommendations } from './Social.jsx';
+import { ViewingControls,ListPicker,CustomLists,StatsPanel,FilterBar } from './FeaturePanels.jsx';
+import { viewingKey,filterTitles,clockTime } from './features.js';
 import { useLibrary } from './useLibrary.js';
 import { resolvePlayback, isAnimeTitle } from './playbackOverride.js';
 
@@ -99,6 +101,8 @@ export default function App() {
   const markWatched = item => library.mutate('markHistory', item);
   const [libraryOpen, setLibraryOpen] = useState(false);
   const [libraryTab,setLibraryTab] = useState('watchlist');
+  const [filters,setFilters]=useState({year:'',rating:'',genre:''});
+  const filteredMovies=filterTitles(movies,filters);
   const toggleLibrary = () => { setLibraryOpen(v => !v); window.scrollTo({top:0,behavior:'instant'}); };
   const [playerAttempt, setPlayerAttempt] = useState(0);
   const isSaved = item => library.watchlist.some(entry => catalogKey(entry) === catalogKey(item));
@@ -489,6 +493,8 @@ export default function App() {
      }
   };
 
+  const progressItem = selectedMovie && (selectedMovie.Type==='movie'?selectedMovie:selectedEpisodeData?{...selectedMovie,Title:selectedMovie.Title+' (S'+selectedEpisodeData.season_number+' E'+selectedEpisodeData.episode_number+')',epId:selectedEpisodeData.id,seasonNumber:selectedEpisodeData.season_number,episodeNumber:selectedEpisodeData.episode_number}:null);
+  const completedEpisode = episode => !!library.features?.viewing?.[viewingKey({...selectedMovie,epId:episode.id})]?.completed;
   const selectedPlayback = resolvePlayback(selectedMovie, selectedEpisodeData, PRIMARY_PLAYER_ORIGIN, animeAudio);
   const selectedPlaybackHold = selectedMovie && !released(selectedMovie) ? 'This title has an upcoming catalog release date. You can keep it in your watchlist.' : selectedPlayback.reason;
   const currentMovieGenres = Object.keys(EN_GENRES);
@@ -565,7 +571,9 @@ export default function App() {
           <ShareSettings library={library}/>
           {['connecting','loading'].includes(library.status) && <p role="status" className="text-zinc-400">Loading account…</p>}
           {library.user && library.status === 'error' && <p className="text-zinc-400">Your library has not been loaded. Retry the connection above.</p>}
-          <div className="af-filter af-library-tabs"><button className={libraryTab==='watchlist'?'active':''} aria-pressed={libraryTab==='watchlist'} onClick={()=>setLibraryTab('watchlist')}>Watchlist · {library.watchlist.length}</button><button className={libraryTab==='history'?'active':''} aria-pressed={libraryTab==='history'} onClick={()=>setLibraryTab('history')}>Recently viewed · {watchedHistory.length}</button></div>
+          <div className="af-filter af-library-tabs"><button className={libraryTab==='watchlist'?'active':''} aria-pressed={libraryTab==='watchlist'} onClick={()=>setLibraryTab('watchlist')}>Watchlist · {library.watchlist.length}</button><button className={libraryTab==='history'?'active':''} aria-pressed={libraryTab==='history'} onClick={()=>setLibraryTab('history')}>Recently viewed · {watchedHistory.length}</button><button className={libraryTab==='lists'?'active':''} onClick={()=>setLibraryTab('lists')}>Lists</button><button className={libraryTab==='stats'?'active':''} onClick={()=>setLibraryTab('stats')}>Stats & recap</button></div>
+          {libraryTab==='lists'&&<CustomLists library={library} onOpen={playMovie}/>}
+          {libraryTab==='stats'&&<StatsPanel library={library}/>}
           {(!library.user || library.status === 'ready') && [[ 'Watchlist', library.watchlist, 'toggleWatchlist','watchlist' ], [ 'Recently viewed', watchedHistory, 'removeHistory','history' ]].filter(row=>row[3]===libraryTab).map(([label, entries, operation]) => (
             <div key={label} className="mb-5">
               {entries.length === 0 ? <p className="text-sm text-zinc-400">{label === 'Watchlist' && !library.user ? 'Sign in to access your saved titles.' : 'No titles to show.'}</p> :
@@ -573,7 +581,7 @@ export default function App() {
                 {entries.map((item, i) => <article key={catalogKey(item) + ':' + (item.epId ?? '') + ':' + i} className="af-library-card">
                   <button onClick={() => { setLibraryOpen(false); playMovie(item); }} className="w-full text-left">
                     <Art item={item}/>
-                    <span className="block p-2 text-sm font-semibold">{item.Title}</span>
+                    <span className="block p-2 text-sm font-semibold">{item.Title}{library.features?.viewing?.[viewingKey(item)]?.completed&&<small className="block text-green-400">✓ Watched</small>}{library.features?.viewing?.[viewingKey(item)]?.seconds>0&&<small className="block text-zinc-400">Saved at {clockTime(library.features.viewing[viewingKey(item)].seconds)}</small>}</span>
                   </button>
                   <button disabled={library.user && library.status !== 'ready'} onClick={() => library.mutate(operation, item)} className="w-full px-2 py-2 text-xs text-zinc-400 hover:text-white border-t border-zinc-800">Remove</button>
                 </article>)}
@@ -583,7 +591,7 @@ export default function App() {
         </section>
 
         {socialTitleError && <p role="alert" className="mx-4 p-3 text-yellow-200">{socialTitleError}</p>}
-        {socialProfile && library.user && <ProfileDialog key={socialProfile.userId} entry={socialProfile} user={library.user} onClose={()=>setSocialProfile(null)} onProfile={setSocialProfile} onTitle={openSocialTitle} onItem={playMovie}/>}
+        {socialProfile && library.user && <ProfileDialog key={socialProfile.userId} entry={socialProfile} user={library.user} library={library} onClose={()=>setSocialProfile(null)} onProfile={setSocialProfile} onTitle={openSocialTitle} onItem={playMovie}/>}
         <main hidden={libraryOpen} className="af-main">
           
           {selectedMovie && (
@@ -598,6 +606,7 @@ export default function App() {
                    <button disabled={library.status !== 'ready'} onClick={() => library.mutate('toggleWatchlist', selectedMovie)} className="af-secondary disabled:opacity-50" aria-pressed={isSaved(selectedMovie)}>
                      {isSaved(selectedMovie) ? '✓ In Watchlist' : '+ Watchlist'}
                    </button>
+                   <ListPicker item={selectedMovie} library={library}/>
                    <button onClick={handleShare} className="af-secondary flex items-center gap-2">
                      <ShareIcon className="w-4 h-4" /> <span>{shareText}</span>
                    </button>
@@ -655,6 +664,7 @@ export default function App() {
                 </>
               )}
 
+              {progressItem&&!selectedPlaybackHold&&selectedPlayback.url&&<ViewingControls key={viewingKey(progressItem)} item={progressItem} library={library}/>}
               {movieDetails && (
                  <div className="bg-zinc-900/80 rounded-3xl p-6 sm:p-8 border border-zinc-800/80 backdrop-blur-xl shadow-xl mb-10">
                     <div className="flex flex-col lg:flex-row gap-8">
@@ -710,7 +720,7 @@ export default function App() {
 
                           <div className="space-y-4 md:max-h-[700px] md:overflow-y-auto md:pr-3 custom-scrollbar">
                              {showEpisodes.map(episode => {
-                                const hasWatched = isWatched(selectedMovie, episode.id);
+                                const hasWatched = completedEpisode(episode);
                                 return (
                                 <div key={episode.id} onClick={selectedPlaybackHold ? undefined : () => playEpisode(episode)}
                                   className={`flex flex-col md:flex-row gap-5 p-4 sm:p-5 rounded-2xl ${selectedPlaybackHold ? 'cursor-default' : 'cursor-pointer'} transition-all duration-300 ${selectedEpisodeData?.id === episode.id ? 'bg-zinc-800 ring-2 ring-red-500 shadow-[0_10px_30px_rgba(229,9,20,0.2)] transform scale-[1.01]' : hasWatched ? 'bg-zinc-950/50 hover:bg-zinc-800/80 border border-zinc-800/50 opacity-80' : 'bg-zinc-950/80 hover:bg-zinc-800 border border-transparent hover:border-zinc-700'}`}
@@ -730,7 +740,7 @@ export default function App() {
                                         </h4>
                                         <span className="text-zinc-500 font-bold text-sm bg-zinc-900 px-3 py-1 rounded-md shrink-0 self-start">{episode.air_date ? new Date(episode.air_date).getFullYear() : 'TBA'}</span>
                                      </div>
-                                     <p className="text-zinc-400 text-sm sm:text-base line-clamp-3 leading-relaxed font-medium">{episode.overview || 'No description available for this episode.'}</p>
+                                     <p className="text-zinc-400 text-sm sm:text-base line-clamp-3 leading-relaxed font-medium">{episode.overview || 'No description available for this episode.'}</p><button className="af-text-button self-start mt-2" onClick={e=>{e.stopPropagation();library.mutateExtras('complete',{item:{...selectedMovie,Title:selectedMovie.Title+' (S'+episode.season_number+' E'+episode.episode_number+')',epId:episode.id,seasonNumber:episode.season_number,episodeNumber:episode.episode_number},completed:!hasWatched});}}>{hasWatched?'✓ Watched · undo':'Mark watched'}</button>
                                   </div>
                                 </div>
                              )})}
@@ -755,8 +765,9 @@ export default function App() {
                 </h3>
               )}
 
+              <FilterBar filters={filters} setFilters={setFilters} items={movies}/><p className="text-sm text-zinc-400 mb-3">{filteredMovies.length} of {movies.length} loaded titles</p>
               <div className="af-grid">
-                {movies.map((movie,index)=><TitleCard key={catalogKey(movie)+'-'+index} item={movie} onOpen={playMovie} onSave={item=>library.mutate('toggleWatchlist',item)} canSave={library.status==='ready'} saved={isSaved(movie)} watched={isWatched(movie)}/>)}
+                {filteredMovies.map((movie,index)=><TitleCard key={catalogKey(movie)+'-'+index} item={movie} onOpen={playMovie} onSave={item=>library.mutate('toggleWatchlist',item)} canSave={library.status==='ready'} saved={isSaved(movie)} watched={isWatched(movie)}/>)}
               </div>
               {hasMore && !selectedMovie && (<div ref={lastElementRef} className="py-16 flex flex-col items-center justify-center"><div className="animate-spin rounded-full h-10 w-10 border-b-2 border-red-600 mb-4"></div><span className="text-zinc-500 font-bold tracking-widest uppercase text-xs">Loading More...</span></div>)}
             </div>
@@ -766,7 +777,7 @@ export default function App() {
 
           {error && !loading && movies.length === 0 && !isHome && !selectedMovie && (<div className="flex flex-col items-center justify-center py-24 text-center"><AlertCircle className="w-20 h-20 text-zinc-800 mb-6" /><h3 className="text-3xl font-black text-white mb-3">No Titles Found</h3><p className="text-zinc-500 font-medium max-w-md">{error}</p></div>)}
 
-          {isHome && !selectedMovie && <HomeView homeData={homeData} homeGrid={homeGrid} history={watchedHistory} watchlist={library.watchlist} loading={loadingHome} loadingMore={loadingHomeGrid} hasMore={homeHasMore} lastElementRef={lastElementRef} onOpen={playMovie} onSave={item=>library.mutate('toggleWatchlist',item)} canSave={library.status==='ready'} isSaved={isSaved} isWatched={isWatched} onRemove={item=>library.mutate('removeHistory',item)} onLibrary={toggleLibrary} apiBase={TMDB_BASE_URL} social={<SocialFeed user={library.user} onProfile={setSocialProfile} onTitle={openSocialTitle}/>} onRetry={()=>{fetchHomeData();loadHomeGridData(1,true);}}/>}
+          {isHome && !selectedMovie && <HomeView homeData={homeData} homeGrid={homeGrid} history={watchedHistory} features={library.features} watchlist={library.watchlist} loading={loadingHome} loadingMore={loadingHomeGrid} hasMore={homeHasMore} lastElementRef={lastElementRef} onOpen={playMovie} onSave={item=>library.mutate('toggleWatchlist',item)} canSave={library.status==='ready'} isSaved={isSaved} isWatched={isWatched} onRemove={item=>library.mutate('removeHistory',item)} onLibrary={toggleLibrary} apiBase={TMDB_BASE_URL} social={<><CommunityRecommendations user={library.user} following={library.features?.following} apiBase={TMDB_BASE_URL} onOpen={playMovie} onSave={item=>library.mutate('toggleWatchlist',item)} canSave={library.status==='ready'} isSaved={isSaved} isWatched={isWatched}/><SocialFeed user={library.user} onProfile={setSocialProfile} onTitle={openSocialTitle}/></>} onRetry={()=>{fetchHomeData();loadHomeGridData(1,true);}}/>}
         </main>
 
         {!selectedMovie && <nav aria-label="Mobile navigation" className="md:hidden fixed inset-x-0 bottom-0 z-40 bg-zinc-950 border-t border-zinc-800 flex justify-around mobile-bottom-nav">

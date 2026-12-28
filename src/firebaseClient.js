@@ -1,5 +1,6 @@
 import config from './firebaseConfig.js';
-import { publicIdentity, socialId, socialType, shareSnapshot, newestFirst } from './social.js';
+import { publicIdentity, socialId, socialType, shareSnapshot, newestFirst, privateSnapshot } from './social.js';
+import { updateExtras } from './features.js';
 import { changeLibrary } from './library.js';
 
 // Load the bundled SDK independently so an account-service failure cannot take down the catalog.
@@ -20,6 +21,8 @@ export function connectFirebase() {
       if (!snapshot.metadata.fromCache) next(newestFirst(snapshot.docs.map(d => ({ ...d.data(), id: d.id }))));
     }, error);
     return {
+      observeFollowedRatings: (key,next,error) => observeRows(store.query(collection('movie_interactions'),store.where('userId','in',JSON.parse(key)),store.limit(100)),next,error),
+      observeCommunityRatings: (next,error) => observeRows(store.query(collection('movie_interactions'),store.where('type','==','rating'),store.limit(100)),next,error),
       observeFeed: (next, error) => observeRows(store.query(collection('activity_feed'), store.orderBy('timestamp', 'desc'), store.limit(25)), next, error),
       observeTitle: (id, next, error) => observeRows(store.query(collection('movie_interactions'), store.where('movieId', '==', String(id))), next, error),
       observeProfileFeed: (uid, next, error) => observeRows(store.query(collection('activity_feed'), store.where('userId', '==', uid)), next, error),
@@ -27,8 +30,8 @@ export function connectFirebase() {
       observeShared: (uid, next, error) => store.onSnapshot(sharedRef(uid), { includeMetadataChanges: true }, snap => {
         if (!snap.metadata.fromCache) next(snap.exists() ? snap.data() : null);
       }, error),
-      publishShared: (user, history, watchlist) => store.setDoc(sharedRef(user.uid), shareSnapshot(user, history, watchlist)),
-      syncShared: (user, history, watchlist) => store.updateDoc(sharedRef(user.uid), shareSnapshot(user, history, watchlist)),
+      publishShared: (user, history, watchlist,options) => store.setDoc(sharedRef(user.uid), privateSnapshot(user, history, watchlist,options)),
+      syncShared: (user, history, watchlist) => store.runTransaction(db,async tx=>{const d=sharedRef(user.uid),old=await tx.get(d);if(old.exists())tx.set(d,privateSnapshot(user,history,watchlist,old.data()));}),
       unshare: user => store.deleteDoc(sharedRef(user.uid)),
       postInteraction: async (user, item, type, content) => {
         const identity = publicIdentity(user);
@@ -52,6 +55,7 @@ export function connectFirebase() {
       }, error),
       signIn: () => auth.signInWithPopup(identity, new auth.GoogleAuthProvider()),
       signOut: () => auth.signOut(identity),
+      mutateExtras: (user, action, payload) => store.runTransaction(db, async tx => {const d=ref(user),old=await tx.get(d);tx.set(d,{features:updateExtras(old.data()?.features,action,payload)},{merge:true});}),
       mutate: (user, operation, item) => store.runTransaction(db, async tx => {
         const doc = ref(user);
         const previous = await tx.get(doc);
