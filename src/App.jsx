@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { mapTMDBItem, normalizeType, catalogKey, metadataType, routeType, matchesMetadata } from './catalog.js';
+import { useLibrary } from './useLibrary.js';
 import { resolvePlayback, isAnimeTitle } from './playbackOverride.js';
 
 // The approved film/TV player is the default; the anime player remains separate.
@@ -86,22 +87,12 @@ export default function App() {
   const [showBackToTop, setShowBackToTop] = useState(false);
   const [shareText, setShareText] = useState('Share');
 
-  const [watchedHistory, setWatchedHistory] = useState(() => {
-     try { 
-       const data = JSON.parse(localStorage.getItem('alanflix_history')); 
-       return Array.isArray(data) ? data.filter(m => m && m.id).map(m => ({ ...m, isAnime: isAnimeTitle(m), Type: normalizeType(m.Type) })) : [];
-     } catch { return []; }
-  });
-
-  const markWatched = (item) => {
-     setWatchedHistory(prev => {
-        const safePrev = Array.isArray(prev) ? prev : [];
-        const filtered = safePrev.filter(m => catalogKey(m) !== catalogKey(item) || m.epId !== item.epId);
-        const updated = [item, ...filtered].slice(0, 15);
-        try { localStorage.setItem('alanflix_history', JSON.stringify(updated)); } catch(e){}
-        return updated;
-     });
-  };
+  const library = useLibrary();
+  const watchedHistory = library.history;
+  const markWatched = item => library.mutate('markHistory', item);
+  const [libraryOpen, setLibraryOpen] = useState(false);
+  const [playerAttempt, setPlayerAttempt] = useState(0);
+  const isSaved = item => library.watchlist.some(entry => catalogKey(entry) === catalogKey(item));
 
   const isWatched = (item, epId = null) => {
      const safeHistory = Array.isArray(watchedHistory) ? watchedHistory : [];
@@ -364,6 +355,11 @@ export default function App() {
     const token = ++selectionRequest.current;
     episodeRequest.current += 1;
     const movie = { ...rawMovie, isAnime: isAnimeTitle(rawMovie), Type: normalizeType(rawMovie.Type) };
+    const legacyEpisode = movie.epId && movie.Title?.match(/ \(S(\d+) E(\d+)\)$/);
+    const resumeSeason = Number(movie.seasonNumber || legacyEpisode?.[1]) || null;
+    const resumeEpisode = movie.epId || null;
+    if (legacyEpisode) movie.Title = movie.Title.replace(/ \(S\d+ E\d+\)$/, '');
+    delete movie.epId; delete movie.seasonNumber; delete movie.episodeNumber;
     setSelectedMovie(movie); setIsHome(false); setSelectedEpisodeData(null); setAnimeAudio('sub');
     setMovieDetails(null); setRecommendations([]); setShowEpisodes([]); setShowSeasons([]);
     setSelectedSeason(1); setLoadingEpisodes(movie.Type === 'series'); setIsBrowseOpen(false);
@@ -373,7 +369,7 @@ export default function App() {
     if (!skipUrlUpdate) updateURL({ v: movie.id, type: routeType(movie) });
 
     fetchMovieDetails(movie, token);
-    if (movie.Type === 'series') fetchTVSeasons(movie.id, token);
+    if (movie.Type === 'series') fetchTVSeasons(movie.id, token, resumeSeason, resumeEpisode);
   };
 
   const fetchMovieDetails = async (movie, token) => {
@@ -391,7 +387,7 @@ export default function App() {
      } catch(e) {}
   };
 
-  const fetchTVSeasons = async (tmdbID, token) => {
+  const fetchTVSeasons = async (tmdbID, token, resumeSeason = null, resumeEpisode = null) => {
     setLoadingEpisodes(true);
     try {
       const showDataRes = await fetch(`${TMDB_BASE_URL}/tv/${tmdbID}?api_key=${TMDB_API_KEY}&language=en-US`);
@@ -400,9 +396,9 @@ export default function App() {
       const validSeasons = (showDataRes.ok && Number(showData.id) === Number(tmdbID) && Array.isArray(showData.seasons) ? showData.seasons : []).filter(s => s.season_number > 0);
       setShowSeasons(validSeasons.map(s => s.season_number));
       if (validSeasons.length > 0) {
-         const firstSeason = validSeasons[0].season_number;
+         const firstSeason = validSeasons.some(s => s.season_number === resumeSeason) ? resumeSeason : validSeasons[0].season_number;
          setSelectedSeason(firstSeason);
-         await fetchSeasonEpisodes(tmdbID, firstSeason, token);
+         await fetchSeasonEpisodes(tmdbID, firstSeason, token, resumeEpisode);
       } else {
          setLoadingEpisodes(false);
       }
@@ -411,14 +407,19 @@ export default function App() {
     }
   };
 
-  const fetchSeasonEpisodes = async (tmdbID, seasonNum, token = selectionRequest.current) => {
+  const fetchSeasonEpisodes = async (tmdbID, seasonNum, token = selectionRequest.current, resumeEpisode = null) => {
      const request = ++episodeRequest.current;
      const isCurrent = () => selectionRequest.current === token && episodeRequest.current === request;
      setLoadingEpisodes(true); setShowEpisodes([]);
      try {
         const res = await fetch(`${TMDB_BASE_URL}/tv/${tmdbID}/season/${seasonNum}?api_key=${TMDB_API_KEY}&language=en-US`);
         const data = await res.json();
-        if (isCurrent() && res.ok) setShowEpisodes((data.episodes || []).filter(ep => ep.season_number === seasonNum));
+        if (isCurrent() && res.ok) {
+          const episodes = (data.episodes || []).filter(ep => ep.season_number === seasonNum);
+          setShowEpisodes(episodes);
+          const resume = resumeEpisode && episodes.find(ep => String(ep.id) === String(resumeEpisode));
+          if (resume) setSelectedEpisodeData(resume);
+        }
      } catch(e){} finally { if (isCurrent()) setLoadingEpisodes(false); }
   };
 
@@ -433,7 +434,7 @@ export default function App() {
      if (!selectedMovie) return;
      if (!resolvePlayback(selectedMovie, episode, PRIMARY_PLAYER_ORIGIN, animeAudio).url) return;
      setSelectedEpisodeData(episode);
-     markWatched({ ...selectedMovie, Title: `${selectedMovie.Title} (S${episode.season_number} E${episode.episode_number})`, epId: episode.id });
+     markWatched({ ...selectedMovie, Title: `${selectedMovie.Title} (S${episode.season_number} E${episode.episode_number})`, epId: episode.id, seasonNumber: episode.season_number, episodeNumber: episode.episode_number });
      window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
@@ -534,7 +535,34 @@ export default function App() {
                </div>
             </div>
           </div>
+          <div className="flex items-center gap-2 shrink-0 flex-wrap justify-center">
+            <button onClick={() => setLibraryOpen(v => !v)} className="px-3 min-h-[44px] rounded-lg bg-zinc-800 text-white text-sm font-bold" aria-expanded={libraryOpen}>My Library</button>
+            {library.user ? <button disabled={library.busy} onClick={library.signOut} className="px-3 min-h-[44px] text-sm text-zinc-300">Sign out</button> :
+              <button disabled={library.busy || !['guest'].includes(library.status)} onClick={library.signIn} className="px-3 min-h-[44px] rounded-lg bg-red-600 text-white text-sm font-bold disabled:opacity-50">Sign in</button>}
+          </div>
         </nav>
+        {library.error && <div role="alert" className="mx-4 my-2 p-3 rounded-lg bg-zinc-900 border border-yellow-500/40 text-sm text-yellow-200">{library.error} {['offline','error'].includes(library.status) && <button onClick={library.retry} className="underline ml-2">Retry</button>}</div>}
+        {libraryOpen && <section className="mx-auto max-w-screen-2xl px-4 sm:px-6 py-5 border-b border-zinc-800">
+          <div className="flex items-center justify-between mb-4 gap-3">
+            <div><h2 className="text-xl font-bold">My Library</h2><p className="text-sm text-zinc-400">{library.user ? library.user.displayName || 'Signed in' : 'Guest library — sign in to sync your account'}</p></div>
+            <button aria-label="Close library" onClick={() => setLibraryOpen(false)} className="p-3"><X className="w-5 h-5" /></button>
+          </div>
+          {['connecting','loading'].includes(library.status) && <p role="status" className="text-zinc-400">Loading account…</p>}
+          {[[ 'Watchlist', library.watchlist, 'toggleWatchlist' ], [ 'Recently Watched', watchedHistory, 'removeHistory' ]].map(([label, entries, operation]) => (
+            <div key={label} className="mb-5"><h3 className="text-lg font-bold mb-3">{label}</h3>
+              {entries.length === 0 ? <p className="text-sm text-zinc-400">{label === 'Watchlist' && !library.user ? 'Sign in to access your saved titles.' : 'No titles to show.'}</p> :
+              <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-6 gap-3">
+                {entries.map((item, i) => <article key={catalogKey(item) + ':' + (item.epId ?? '') + ':' + i} className="rounded-lg bg-zinc-900 overflow-hidden ring-1 ring-zinc-800">
+                  <button onClick={() => { setLibraryOpen(false); playMovie(item); }} className="w-full text-left">
+                    {item.Poster && item.Poster !== 'N/A' && <img src={item.Poster} alt="" loading="lazy" className="w-full aspect-[2/3] object-cover" />}
+                    <span className="block p-2 text-sm font-semibold">{item.Title}</span>
+                  </button>
+                  <button disabled={library.user && library.status !== 'ready'} onClick={() => library.mutate(operation, item)} className="w-full px-2 py-2 text-xs text-zinc-400 hover:text-white border-t border-zinc-800">Remove</button>
+                </article>)}
+              </div>}
+            </div>
+          ))}
+        </section>}
 
         <main className="max-w-[100vw] overflow-x-hidden mx-auto relative pt-6 md:pt-16 pb-12">
           
@@ -562,6 +590,9 @@ export default function App() {
                   </div>
                 </h2>
                 <div className="flex flex-wrap items-center gap-2 self-start md:self-auto">
+                   <button disabled={library.status !== 'ready'} onClick={() => library.mutate('toggleWatchlist', selectedMovie)} className="flex items-center gap-2 px-4 py-2.5 bg-zinc-800 text-white rounded-full border border-zinc-700 disabled:opacity-50" aria-pressed={isSaved(selectedMovie)}>
+                     {isSaved(selectedMovie) ? '✓ In Watchlist' : '+ Watchlist'}
+                   </button>
                    <button onClick={handleShare} className="flex items-center justify-center gap-2 px-5 py-2.5 bg-zinc-800 hover:bg-zinc-700 text-white rounded-full transition-colors whitespace-nowrap font-medium border border-zinc-700 shadow-lg">
                      <ShareIcon className="w-4 h-4" /> <span>{shareText}</span>
                    </button>
@@ -604,13 +635,17 @@ export default function App() {
                     </div>
                     
                      <iframe
-                       key={selectedPlayback.url}
+                       key={selectedPlayback.url + ":" + playerAttempt}
                        src={selectedPlayback.url}
                        className="absolute inset-0 w-full h-full border-0"
                        allow="autoplay; fullscreen; picture-in-picture; encrypted-media"
                        allowFullScreen
                        title={`Video player: ${selectedMovie.Title}`}
                      />
+                   </div>
+                   <div className="flex flex-wrap items-center justify-between gap-2 mb-6 px-1">
+                     <p className="text-xs text-zinc-400">If the video is stuck loading, try reloading the player.</p>
+                     <button onClick={() => setPlayerAttempt(n => n + 1)} className="rounded-lg bg-zinc-800 px-4 py-2 text-sm text-white min-h-[44px]">Reload player</button>
                    </div>
                 </>
               )}
@@ -752,6 +787,7 @@ export default function App() {
                                <div className="aspect-[16/9] w-full relative">
                                  {movie.Poster !== 'N/A' ? (<img src={movie.Poster} alt={movie.Title} className="w-full h-full object-cover opacity-60 group-hover:opacity-100 transition-opacity" loading="lazy" />) : (<div className="w-full h-full flex flex-col items-center justify-center bg-zinc-950 text-zinc-700 p-4"><Film className="w-10 h-10 mb-2 opacity-30" /></div>)}
                                  <div className="absolute inset-0 flex flex-col justify-end p-3 bg-gradient-to-t from-black via-black/50 to-transparent"><h4 className="text-white font-bold truncate text-sm sm:text-base drop-shadow-md">{movie.Title}</h4><p className="text-zinc-300 text-xs font-medium flex items-center gap-1 mt-1"><Play className="w-3 h-3 text-red-500" fill="currentColor" /> {movie.isAnime ? 'Anime' : movie.Type === 'series' ? 'TV' : 'Movie'}</p></div>
+                                 <button aria-label={`Remove ${movie.Title} from history`} onClick={event => { event.stopPropagation(); library.mutate('removeHistory', movie); }} className="absolute right-2 top-2 z-20 rounded-full bg-black/80 p-2 text-white"><X className="w-4 h-4" /></button>
                                  <div className="poster-overlay absolute inset-0 flex flex-col items-center justify-center backdrop-blur-[2px]"><div className="w-14 h-14 bg-red-600 rounded-full flex items-center justify-center transform scale-50 group-hover:scale-100 transition-transform duration-300 shadow-[0_0_30px_rgba(229,9,20,0.8)]"><Play className="w-6 h-6 text-white ml-1" fill="currentColor" /></div></div>
                                </div>
                              </div>
