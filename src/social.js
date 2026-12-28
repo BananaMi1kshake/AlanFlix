@@ -28,6 +28,7 @@ export function shareSnapshot(user, history, watchlist) {
     return items(value).slice(0, 50).map(m => {
       const result = { id: m.id, Type: m.Type, Title: String(m.Title || '').slice(0,300),
         Poster: String(m.Poster || 'N/A').slice(0,2048), isAnime: !!m.isAnime };
+      if (typeof m.releaseDate==='string' && /^\d{4}-\d{2}-\d{2}$/.test(m.releaseDate)) result.releaseDate=m.releaseDate;
       for(const field of ['epId','seasonNumber','episodeNumber']) if (typeof m[field] === 'number') result[field] = m[field];
       return result;
     });

@@ -1,6 +1,7 @@
 import React, { useEffect, useState, useRef } from 'react';
 import { connectFirebase } from './firebaseClient.js';
 import { interactionGroups, isRating, isComment, socialError, shareSnapshot, timestampMillis } from './social.js';
+import { Art } from './Discovery.jsx';
 import { catalogKey } from './catalog.js';
 
 function useRows(method, key, enabled) {
@@ -47,11 +48,11 @@ function Interaction({row,onProfile,showTitle=false,onTitle}) {
 export function SocialFeed({user,onProfile,onTitle}) {
  const state=useRows('observeFeed',null,!!user);
  const [expanded,setExpanded]=useState(false);
- return <section className="mb-8 rounded-2xl border border-zinc-800 p-4 sm:p-6 bg-zinc-900/70">
+ return <section className="af-community af-surface">
  <div className="flex items-center justify-between gap-3 mb-4"><h2 className="text-xl font-bold">Community activity</h2>{state.rows.length>3&&<button className="text-sm text-red-300" onClick={()=>setExpanded(v=>!v)}>{expanded?'Show less':'See all'}</button>}</div>
  {!user ? <p className="text-sm text-zinc-400">Sign in to see recent ratings and comments.</p> : <>
  <Status state={state} empty={!state.rows.length?'No recent activity.':''}/>
- <div className="grid sm:grid-cols-2 xl:grid-cols-3 gap-3">{state.rows.slice(0,expanded?25:3).map(row=><article key={row.id} className="flex gap-3 p-3 rounded-xl bg-zinc-950/60 border border-zinc-800"><Avatar entry={row}/><div className="min-w-0"><Name entry={row} onProfile={onProfile}/><p className="text-sm text-zinc-400 break-words">{row.action} <button disabled={!row.movieType} className="text-red-300 font-bold text-left disabled:text-zinc-400" onClick={()=>onTitle(row)}>{row.movieTitle || 'a title'}</button></p><DateStamp value={row.timestamp}/></div></article>)}</div>
+ <div className="grid sm:grid-cols-2 xl:grid-cols-3 gap-3">{state.rows.slice(0,expanded?25:3).map(row=><article key={row.id} className="af-activity-card"><Avatar entry={row}/><div className="min-w-0"><Name entry={row} onProfile={onProfile}/><p className="text-sm text-zinc-400 break-words">{row.action} <button disabled={!row.movieType} className="text-red-300 font-bold text-left disabled:text-zinc-400" onClick={()=>onTitle(row)}>{row.movieTitle || 'a title'}</button></p><DateStamp value={row.timestamp}/></div></article>)}</div>
  </>}
  </section>;
 }
@@ -70,7 +71,7 @@ export function TitleSocial({item,user,onProfile}) {
    catch(e){if(live.current)setError(socialError(e));}
    finally{if(live.current)setBusy(false);}
  }
- return <section className="my-8 rounded-2xl border border-zinc-800 p-4 sm:p-6 bg-zinc-900/70">
+ return <section className="af-surface af-title-community">
  <h2 className="text-xl font-bold mb-3">Community ratings & comments</h2>
  {!user ? <p className="text-sm text-zinc-400">Sign in to read and leave ratings and comments.</p>:<>
  <Status state={state} empty=""/>
@@ -109,7 +110,7 @@ export function ShareSettings({library}) {
   finally{setBusy(false);}
  }
  if(!user)return null;
- return <div className="mb-5 border border-zinc-800 rounded-xl p-3 bg-zinc-900">
+ return <div className="af-surface af-sharing">
  <h3 className="font-semibold">Profile sharing</h3><p className="text-sm text-zinc-400 mt-1">Share your watchlist and recent history with signed-in members. Ratings and comments are already visible to members.</p>
  <Status state={state} empty=""/>{error&&<p role="alert" className="text-sm text-yellow-200">{error}</p>}
  <button onClick={toggle} disabled={busy||state.loading||!!state.error||(!state.rows&&library.status!=='ready')} className="mt-3 px-4 py-2 rounded-lg min-h-[44px] bg-zinc-700 text-white disabled:opacity-50">{state.rows?'Stop sharing library':'Share my library'}</button>
@@ -122,10 +123,10 @@ export function ProfileDialog({entry,user,onClose,onProfile,onTitle,onItem}) {
  const name=shared.rows?.username || entry.username || 'AlanFlix member';
  useEffect(()=>{const fn=e=>{if(e.key==='Escape')onClose();};window.addEventListener('keydown',fn);return()=>window.removeEventListener('keydown',fn);},[onClose]);
  return <div className="fixed inset-0 z-[100] bg-black/80 p-3 sm:p-8 flex justify-center items-start overflow-y-auto" onClick={onClose}>
- <section role="dialog" aria-modal="true" aria-label={name+' profile'} className="w-full max-w-3xl bg-zinc-900 rounded-2xl border border-zinc-700 p-5 my-4" onClick={e=>e.stopPropagation()}>
+ <section role="dialog" aria-modal="true" aria-label={name+' profile'} className="af-profile-dialog" onClick={e=>e.stopPropagation()}>
  <div className="flex items-center justify-between gap-3 mb-5"><div className="flex items-center gap-3"><Avatar entry={shared.rows||entry}/><h2 className="text-2xl font-bold">{name}</h2></div><button autoFocus onClick={onClose} className="px-3 py-2 rounded-lg bg-zinc-800">Close</button></div>
  <Status state={shared} empty=""/>{!shared.loading&&!shared.error&&!shared.rows&&<p className="text-zinc-400 text-sm mb-5">This member has not shared their library.</p>}
- {shared.rows&&[['Watchlist',shared.rows.watchlist],['Recently viewed',shared.rows.watchHistory]].map(([label,rows])=><div key={label} className="mb-6"><h3 className="font-bold text-lg mb-2">{label}</h3><div className="grid grid-cols-2 sm:grid-cols-4 gap-3">{(Array.isArray(rows)?rows:[]).map((item,i)=><button key={catalogKey(item)+':'+i} onClick={()=>{onClose();onItem(item);}} className="text-left rounded-lg bg-zinc-950 overflow-hidden"><span className="block p-3 text-sm">{item.Title}</span></button>)}</div>{!rows?.length&&<p className="text-zinc-400 text-sm">No titles yet.</p>}</div>)}
+ {shared.rows&&[['Watchlist',shared.rows.watchlist],['Recently viewed',shared.rows.watchHistory]].map(([label,rows])=><div key={label} className="mb-6"><h3 className="font-bold text-lg mb-2">{label}</h3><div className="grid grid-cols-2 sm:grid-cols-4 gap-3">{(Array.isArray(rows)?rows:[]).map((item,i)=><button key={catalogKey(item)+':'+i} onClick={()=>{onClose();onItem(item);}} className="text-left rounded-lg bg-zinc-950 overflow-hidden"><Art item={item}/><span className="block p-3 text-sm">{item.Title}</span></button>)}</div>{!rows?.length&&<p className="text-zinc-400 text-sm">No titles yet.</p>}</div>)}
  <h3 className="text-lg font-bold mb-3">Ratings and comments</h3><Status state={activity} empty={!activity.rows.length?'No activity yet.':''}/>
  <div className="space-y-2">{activity.rows.filter(r=>isRating(r)||isComment(r)).map(row=>{const names=[...new Set(feed.rows.filter(f=>f.movieId===row.movieId&&(!row.movieType||f.movieType===row.movieType)).map(f=>f.movieTitle).filter(Boolean))];return <Interaction key={row.id} row={{...row,movieTitle:row.movieTitle||(names.length===1?names[0]:undefined)}} showTitle onTitle={onTitle} onProfile={onProfile}/>;})}</div>
  </section></div>;

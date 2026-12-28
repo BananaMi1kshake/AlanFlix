@@ -1,5 +1,7 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { mapTMDBItem, mapSearchResults, normalizeType, catalogKey, metadataType, routeType, matchesMetadata } from './catalog.js';
+import { released } from './discovery.js';
+import { HomeView, TitleCard, Shelf, CollectionShelf, Art } from './Discovery.jsx';
 import { SocialFeed, TitleSocial, ShareSettings, ProfileDialog } from './Social.jsx';
 import { useLibrary } from './useLibrary.js';
 import { resolvePlayback, isAnimeTitle } from './playbackOverride.js';
@@ -24,8 +26,7 @@ const TvIcon = ({ className }) => (<svg className={className} xmlns="http://www.
 const ZapIcon = ({ className }) => (<svg className={className} xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="currentColor" stroke="none"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"></polygon></svg>);
 
 // --- TMDB Constants ---
-const TMDB_API_KEY = '81869d2e8c49e784b4958d77802dd1f3';
-const TMDB_BASE_URL = 'https://api.themoviedb.org/3';
+const TMDB_BASE_URL = (import.meta.env.VITE_TMDB_PROXY_URL || '/api/tmdb').replace(/\/+$/, '');
 const TMDB_IMG_BASE = 'https://image.tmdb.org/t/p/w342';
 
 const EN_GENRES = { 'Action': 28, 'Comedy': 35, 'Sci-Fi': 878, 'Horror': 27, 'Romance': 10749, 'Thriller': 53, 'Drama': 18, 'Animation': 16, 'Crime': 80, 'Mystery': 9648 };
@@ -47,7 +48,7 @@ function useInfiniteScroll(callback, hasMore, loading) {
 }
 
 export default function App() {
-  const [introFinished, setIntroFinished] = useState(false);
+  const introFinished = true;
   const [isHome, setIsHome] = useState(true);
   const [browseContext, setBrowseContext] = useState('search'); 
   const [activeGenre, setActiveGenre] = useState(null); 
@@ -97,6 +98,8 @@ export default function App() {
   const watchedHistory = library.history;
   const markWatched = item => library.mutate('markHistory', item);
   const [libraryOpen, setLibraryOpen] = useState(false);
+  const [libraryTab,setLibraryTab] = useState('watchlist');
+  const toggleLibrary = () => { setLibraryOpen(v => !v); window.scrollTo({top:0,behavior:'instant'}); };
   const [playerAttempt, setPlayerAttempt] = useState(0);
   const isSaved = item => library.watchlist.some(entry => catalogKey(entry) === catalogKey(item));
 
@@ -123,6 +126,7 @@ export default function App() {
     searchEdit.current = false;
     invalidateSelection();
     setIsBrowseOpen(false);
+    setLibraryOpen(false);
     setIsHome(true); setSelectedMovie(null); setQuery(''); setDebouncedQuery(''); setActiveGenre(null);
     setAnimeAudio('sub');
     if (!skipUrlUpdate) updateURL({});
@@ -146,7 +150,7 @@ export default function App() {
       if (v) {
         setSelectedMovie(null); setMovieDetails(null); setSelectedEpisodeData(null);
         try {
-          const res = await fetch(`${TMDB_BASE_URL}/${metadataType(type)}/${v}?api_key=${TMDB_API_KEY}&language=en-US`);
+          const res = await fetch(`${TMDB_BASE_URL}/${metadataType(type)}/${v}?language=en-US`);
           const m = await res.json();
           if (routeRequest.current === routeToken && res.ok && matchesMetadata({ id: v, Type: type }, m)) playMovie(mapTMDBItem(m, type), true);
         } catch (e) {}
@@ -188,6 +192,7 @@ export default function App() {
   }, []);
 
   const handleSearchInput = (event) => {
+    setLibraryOpen(false);
     const value = event.target.value;
     searchEdit.current = true;
     listRequest.current += 1;
@@ -203,11 +208,6 @@ export default function App() {
   const scrollToTop = () => window.scrollTo({ top: 0, behavior: 'smooth' });
 
   useEffect(() => {
-    const timer = setTimeout(() => setIntroFinished(true), window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : 4000); 
-    return () => clearTimeout(timer);
-  }, []);
-
-  useEffect(() => {
     if (introFinished && isHome && !selectedMovie) {
        fetchHomeData();
        if (!homeGridBusy.current) loadHomeGridData(1, true);
@@ -217,17 +217,18 @@ export default function App() {
   const fetchHomeData = async () => {
     setLoadingHome(true);
     try {
-      const [trendingMov, trendingTv, trendingAnime] = await Promise.all([
-        fetch(`${TMDB_BASE_URL}/trending/movie/week?api_key=${TMDB_API_KEY}&language=en-US`).then(r => r.json()),
-        fetch(`${TMDB_BASE_URL}/trending/tv/week?api_key=${TMDB_API_KEY}&language=en-US`).then(r => r.json()),
-        fetch(`${TMDB_BASE_URL}/discover/tv?api_key=${TMDB_API_KEY}&language=en-US&with_genres=16&with_original_language=ja&sort_by=popularity.desc`).then(r => r.json())
-      ]);
-
-      setHomeData([
-        { title: 'Trending Movies', movies: trendingMov.results.map(m => mapTMDBItem(m, 'movie')).filter(m => !m.isAnime) },
-        { title: 'Trending TV Shows', movies: trendingTv.results.map(s => mapTMDBItem(s, 'series')).filter(s => !s.isAnime) },
-        { title: 'Trending Anime', movies: trendingAnime.results.map(s => mapTMDBItem(s, 'series')) }
-      ]);
+      const requests = [
+        ['Trending films','movie',`${TMDB_BASE_URL}/trending/movie/week?language=en-US`],
+        ['Trending series','series',`${TMDB_BASE_URL}/trending/tv/week?language=en-US`],
+        ['Trending anime','series',`${TMDB_BASE_URL}/discover/tv?language=en-US&with_genres=16&with_original_language=ja&sort_by=popularity.desc`]
+      ];
+      const results=await Promise.allSettled(requests.map(async ([title,type,url],i)=>{
+        const res=await fetch(url);if(!res.ok)throw Error('catalog');
+        const data=await res.json();
+        const movies=(Array.isArray(data.results)?data.results:[]).map(m=>mapTMDBItem(m,type)).filter(m=>i===2||!m.isAnime);
+        return {title,movies};
+      }));
+      setHomeData(results.map((r,i)=>r.status==='fulfilled'?r.value:{title:requests[i][0],movies:[]}));
     } catch (err) { console.error(err); } finally { setLoadingHome(false); }
   };
 
@@ -236,7 +237,7 @@ export default function App() {
      homeGridBusy.current = true; setLoadingHomeGrid(true);
      if (isNew) { setHomeGrid([]); setHomeHasMore(false); setHomePage(1); }
      try {
-        const res = await fetch(`${TMDB_BASE_URL}/discover/movie?api_key=${TMDB_API_KEY}&language=en-US&sort_by=popularity.desc&page=${pageNum}&without_keywords=210024`);
+        const res = await fetch(`${TMDB_BASE_URL}/discover/movie?language=en-US&sort_by=popularity.desc&page=${pageNum}&without_keywords=210024`);
         const data = await res.json();
         if (data.results) {
            const newItems = data.results.map(m => mapTMDBItem(m, 'movie')).filter(m => !m.isAnime);
@@ -254,7 +255,7 @@ export default function App() {
     setError(null);
     try {
       const endpt = typeParam === 'all' ? 'search/multi' : (typeParam === 'series' || typeParam === 'anime') ? 'search/tv' : 'search/movie';
-      const response = await fetch(`${TMDB_BASE_URL}/${endpt}?api_key=${TMDB_API_KEY}&language=en-US&query=${encodeURIComponent(qParam)}&page=${pageNum}`);
+      const response = await fetch(`${TMDB_BASE_URL}/${endpt}?language=en-US&query=${encodeURIComponent(qParam)}&page=${pageNum}`);
       const data = await response.json();
       if (listRequest.current !== request) return;
 
@@ -284,12 +285,12 @@ export default function App() {
            if (genreName !== 'All Anime') {
               genreId = EN_ANIME_GENRES[genreName] ? `,${EN_ANIME_GENRES[genreName]}` : '';
            }
-           url = `${TMDB_BASE_URL}/discover/tv?api_key=${TMDB_API_KEY}&language=en-US&with_genres=16${genreId}&with_original_language=ja&page=${pageNum}&sort_by=popularity.desc`;
+           url = `${TMDB_BASE_URL}/discover/tv?language=en-US&with_genres=16${genreId}&with_original_language=ja&page=${pageNum}&sort_by=popularity.desc`;
         } else {
            const genresDict = typeParam === 'series' ? EN_TV_GENRES : EN_GENRES;
            const genreId = genresDict[genreName];
            const endpt = typeParam === 'series' ? 'discover/tv' : 'discover/movie';
-           url = `${TMDB_BASE_URL}/${endpt}?api_key=${TMDB_API_KEY}&language=en-US&with_genres=${genreId}&page=${pageNum}&sort_by=popularity.desc&without_keywords=210024`;
+           url = `${TMDB_BASE_URL}/${endpt}?language=en-US&with_genres=${genreId}&page=${pageNum}&sort_by=popularity.desc&without_keywords=210024`;
         }
         
         const res = await fetch(url);
@@ -328,7 +329,7 @@ export default function App() {
 
   const selectGenre = (type, genre, skipUrlUpdate = false) => {
       routeRequest.current += 1; invalidateSelection(); searchEdit.current = false;
-     setIsBrowseOpen(false); setIsHome(false); setBrowseContext('genre');
+     setLibraryOpen(false); setIsBrowseOpen(false); setIsHome(false); setBrowseContext('genre');
      setActiveGenre({ type, genre }); setSearchType(type);
      setQuery(''); setDebouncedQuery(''); setSelectedMovie(null); setPage(1);
      if (!skipUrlUpdate) updateURL({ g: genre, type: type });
@@ -364,11 +365,12 @@ export default function App() {
     const resumeEpisode = movie.epId || null;
     if (legacyEpisode) movie.Title = movie.Title.replace(/ \(S\d+ E\d+\)$/, '');
     delete movie.epId; delete movie.seasonNumber; delete movie.episodeNumber;
+    setLibraryOpen(false);
     setSelectedMovie(movie); setIsHome(false); setSelectedEpisodeData(null); setAnimeAudio('sub');
     setMovieDetails(null); setRecommendations([]); setShowEpisodes([]); setShowSeasons([]);
     setSelectedSeason(1); setLoadingEpisodes(movie.Type === 'series'); setIsBrowseOpen(false);
 
-    if (movie.Type !== 'series' && resolvePlayback(movie, null, PRIMARY_PLAYER_ORIGIN).url) { markWatched(movie); }
+    if (movie.Type !== 'series' && released(movie) && resolvePlayback(movie, null, PRIMARY_PLAYER_ORIGIN).url) { markWatched(movie); }
     window.scrollTo({ top: 0, behavior: 'instant' });
     if (!skipUrlUpdate) updateURL({ v: movie.id, type: routeType(movie) });
 
@@ -384,7 +386,7 @@ export default function App() {
     setSocialTitleError('');
     try {
       const type = normalizeType(entry.movieType);
-      const response = await fetch(`${TMDB_BASE_URL}/${metadataType(type)}/${entry.movieId}?api_key=${TMDB_API_KEY}&language=en-US`);
+      const response = await fetch(`${TMDB_BASE_URL}/${metadataType(type)}/${entry.movieId}?language=en-US`);
       const data = await response.json();
       if (sequence !== socialRequest.current || startSelection !== selectionRequest.current || startRoute !== routeRequest.current) return;
       if (!response.ok || !matchesMetadata({id:entry.movieId,Type:type},data)) throw Error('Title unavailable');
@@ -399,8 +401,8 @@ export default function App() {
      try {
         const endpoint = metadataType(movie.Type);
         const [detailsRes, recsRes] = await Promise.all([
-           fetch(`${TMDB_BASE_URL}/${endpoint}/${movie.id}?api_key=${TMDB_API_KEY}&language=en-US&append_to_response=credits`),
-           fetch(`${TMDB_BASE_URL}/${endpoint}/${movie.id}/recommendations?api_key=${TMDB_API_KEY}&language=en-US`)
+           fetch(`${TMDB_BASE_URL}/${endpoint}/${movie.id}?language=en-US&append_to_response=credits`),
+           fetch(`${TMDB_BASE_URL}/${endpoint}/${movie.id}/recommendations?language=en-US`)
         ]);
         const details = await detailsRes.json();
         const recs = await recsRes.json();
@@ -413,7 +415,7 @@ export default function App() {
   const fetchTVSeasons = async (tmdbID, token, resumeSeason = null, resumeEpisode = null) => {
     setLoadingEpisodes(true);
     try {
-      const showDataRes = await fetch(`${TMDB_BASE_URL}/tv/${tmdbID}?api_key=${TMDB_API_KEY}&language=en-US`);
+      const showDataRes = await fetch(`${TMDB_BASE_URL}/tv/${tmdbID}?language=en-US`);
       const showData = await showDataRes.json();
       if (selectionRequest.current !== token) return;
       const validSeasons = (showDataRes.ok && Number(showData.id) === Number(tmdbID) && Array.isArray(showData.seasons) ? showData.seasons : []).filter(s => s.season_number > 0);
@@ -435,7 +437,7 @@ export default function App() {
      const isCurrent = () => selectionRequest.current === token && episodeRequest.current === request;
      setLoadingEpisodes(true); setShowEpisodes([]);
      try {
-        const res = await fetch(`${TMDB_BASE_URL}/tv/${tmdbID}/season/${seasonNum}?api_key=${TMDB_API_KEY}&language=en-US`);
+        const res = await fetch(`${TMDB_BASE_URL}/tv/${tmdbID}/season/${seasonNum}?language=en-US`);
         const data = await res.json();
         if (isCurrent() && res.ok) {
           const episodes = (data.episodes || []).filter(ep => ep.season_number === seasonNum);
@@ -488,31 +490,22 @@ export default function App() {
   };
 
   const selectedPlayback = resolvePlayback(selectedMovie, selectedEpisodeData, PRIMARY_PLAYER_ORIGIN, animeAudio);
-  const selectedPlaybackHold = selectedPlayback.reason;
+  const selectedPlaybackHold = selectedMovie && !released(selectedMovie) ? 'This title has an upcoming catalog release date. You can keep it in your watchlist.' : selectedPlayback.reason;
   const currentMovieGenres = Object.keys(EN_GENRES);
   const currentTvGenres = Object.keys(EN_TV_GENRES);
   const currentAnimeGenres = Object.keys(EN_ANIME_GENRES);
 
   return (
     <React.Fragment>
-      {!introFinished && (
-        <div className="intro-overlay">
-          <div className="intro-light-beam"></div>
-          <div className="intro-particles"></div>
-          <div className="intro-text-container"><h1 className="intro-text">ALANFLIX</h1></div>
-        </div>
-      )}
-
-      <div className={`min-h-screen bg-zinc-950 transition-opacity duration-1000 ${introFinished ? 'opacity-100' : 'opacity-0 h-0 overflow-hidden'}`}>
-        
+      <div className="min-h-screen af-app">
         {isBrowseOpen && <div className="fixed inset-0 z-40" onClick={() => setIsBrowseOpen(false)}></div>}
 
-        <nav className="site-nav relative w-full z-50 glass-nav px-4 sm:px-6 pb-4 pt-4 flex flex-col md:flex-row justify-between items-center gap-4">
-          <div className="flex items-center justify-between w-full md:w-auto">
-             <div className="flex items-center gap-2 cursor-pointer" onClick={() => goHome()}>
+        <nav className="af-nav site-nav relative z-50">
+          <div className="af-brand-wrap">
+             <button className="af-brand" aria-label="AlanFlix home" onClick={() => goHome()}>
                <Film className="text-red-600 w-7 h-7 sm:w-8 sm:h-8" />
-               <span className="font-['Bebas_Neue'] text-2xl sm:text-3xl tracking-wide text-red-600 drop-shadow-[0_0_10px_rgba(229,9,20,0.5)]">ALANFLIX</span>
-             </div>
+               <span className="af-wordmark">ALANFLIX</span>
+             </button>
              <div className="flex items-center gap-2 md:hidden">
                 <button onClick={() => setIsBrowseOpen(!isBrowseOpen)} aria-expanded={isBrowseOpen} className="flex items-center gap-1 text-white text-xs font-bold bg-red-600 px-3 min-h-[44px] rounded-lg shadow-lg relative z-50">
                    Browse <ChevronDown className="w-3 h-3" />
@@ -520,7 +513,7 @@ export default function App() {
              </div>
           </div>
 
-          <div className="flex flex-col sm:flex-row items-center gap-3 sm:gap-4 w-full md:w-auto relative z-50">
+          <div className="af-nav-main relative z-50">
             <div className="hidden md:flex items-center gap-3">
                <button onClick={() => setIsBrowseOpen(!isBrowseOpen)} aria-expanded={isBrowseOpen} className="flex items-center gap-2 text-white font-semibold bg-zinc-900/90 px-5 py-2.5 border border-zinc-800 rounded-full hover:bg-zinc-800 hover:border-zinc-600 transition-all shadow-lg">
                   Browse <ChevronDown className={`w-4 h-4 transition-transform duration-300 text-red-500 ${isBrowseOpen ? '-rotate-180' : ''}`} />
@@ -545,43 +538,41 @@ export default function App() {
                </div>
             </div>
 
-            <div className="flex w-full md:w-[400px] bg-zinc-900/80 border border-zinc-800 rounded-full shadow-inner overflow-hidden">
-               <button onClick={() => { if (query.trim()) { searchEdit.current = true; listRequest.current += 1; } setSearchType(prev => prev === 'all' ? 'movie' : prev === 'movie' ? 'series' : prev === 'series' ? 'anime' : 'all'); }} className="flex items-center justify-center gap-1.5 px-3 min-w-[85px] text-xs font-bold text-zinc-300 bg-zinc-800/50 hover:bg-zinc-700 transition-colors border-r border-zinc-800 shrink-0">
-                  {searchType === 'all' && <><Search className="w-3.5 h-3.5" /> All</>}
-                  {searchType === 'movie' && <><Film className="w-3.5 h-3.5 text-red-500" /> Movie</>}
-                  {searchType === 'series' && <><TvIcon className="w-3.5 h-3.5 text-blue-500" /> TV</>}
-                  {searchType === 'anime' && <><ZapIcon className="w-3.5 h-3.5 text-yellow-500" /> Anime</>}
-               </button>
+            <div className="af-search">
+               <select aria-label="Search category" className="af-search-type" value={searchType} onChange={event=>{if(query.trim()){searchEdit.current=true;listRequest.current+=1;}setSearchType(event.target.value);}}>
+                 <option value="all">All</option><option value="movie">Films</option><option value="series">Series</option><option value="anime">Anime</option>
+               </select>
                <div className="relative flex-1 min-w-0">
-                  <input ref={searchInputRef} type="text" value={query} onChange={handleSearchInput} placeholder="Search..." className="w-full bg-transparent text-white py-2.5 pl-4 pr-10 focus:outline-none placeholder-zinc-500 text-base md:text-sm" aria-label="Search titles"/>
+                  <input ref={searchInputRef} type="text" value={query} onChange={handleSearchInput} placeholder="Search titles…" className="w-full bg-transparent text-white py-2.5 pl-4 pr-10 focus:outline-none placeholder-zinc-500 text-base md:text-sm" aria-label="Search titles"/>
                   {query && <button onClick={() => { setQuery(''); setDebouncedQuery(''); goHome(); }} className="absolute right-3 top-1/2 -translate-y-1/2 p-1 text-zinc-500 hover:text-white"><X className="w-4 h-4" /></button>}
                   {!query && <Search className="absolute right-4 top-1/2 -translate-y-1/2 w-4 h-4 text-zinc-500 pointer-events-none" />}
                </div>
             </div>
           </div>
-          <div className="flex items-center gap-2 shrink-0 flex-wrap justify-center">
-            <button onClick={() => setLibraryOpen(v => !v)} className="px-3 min-h-[44px] rounded-lg bg-zinc-800 text-white text-sm font-bold" aria-expanded={libraryOpen}>My Library</button>
-            {library.user ? <button disabled={library.busy} onClick={library.signOut} className="px-3 min-h-[44px] text-sm text-zinc-300">Sign out</button> :
-              <button disabled={library.busy || !['guest'].includes(library.status)} onClick={library.signIn} className="px-3 min-h-[44px] rounded-lg bg-red-600 text-white text-sm font-bold disabled:opacity-50">Sign in</button>}
+          <div className="af-account">
+            <button onClick={toggleLibrary} className="af-secondary af-header-library" aria-expanded={libraryOpen}>My Library</button>
+            {library.user ? <button disabled={library.busy} onClick={library.signOut} className="af-signout">Sign out</button> :
+              <button disabled={library.busy || !['guest'].includes(library.status)} onClick={library.signIn} className="af-primary disabled:opacity-50">Sign in</button>}
           </div>
         </nav>
         {library.error && <div role="alert" className="mx-4 my-2 p-3 rounded-lg bg-zinc-900 border border-yellow-500/40 text-sm text-yellow-200">{library.error} {['offline','error'].includes(library.status) && <button onClick={library.retry} className="underline ml-2">Retry</button>}</div>}
-        <section hidden={!libraryOpen} className="mx-auto max-w-screen-2xl px-4 sm:px-6 py-5 border-b border-zinc-800">
+        <section hidden={!libraryOpen} className="af-library">
           <div className="flex items-center justify-between mb-4 gap-3">
-            <div><h2 className="text-xl font-bold">My Library</h2><p className="text-sm text-zinc-400">{library.user ? library.user.displayName || 'Signed in' : 'Guest library — sign in to sync your account'}</p></div>
+            <div><h2 className="af-page-title">My library</h2><p className="text-sm text-zinc-400">{library.user ? library.user.displayName || 'Signed in' : 'Guest library — sign in to sync your account'}</p></div>
             <button aria-label="Close library" onClick={() => setLibraryOpen(false)} className="p-3"><X className="w-5 h-5" /></button>
           </div>
           {library.user && <div className="mb-3"><button className="text-sm underline text-zinc-300" onClick={()=>setSocialProfile({userId:library.user.uid,username:library.user.displayName,userPhoto:library.user.photoURL})}>View my social profile</button></div>}
           <ShareSettings library={library}/>
           {['connecting','loading'].includes(library.status) && <p role="status" className="text-zinc-400">Loading account…</p>}
           {library.user && library.status === 'error' && <p className="text-zinc-400">Your library has not been loaded. Retry the connection above.</p>}
-          {(!library.user || library.status === 'ready') && [[ 'Watchlist', library.watchlist, 'toggleWatchlist' ], [ 'Recently Watched', watchedHistory, 'removeHistory' ]].map(([label, entries, operation]) => (
-            <div key={label} className="mb-5"><h3 className="text-lg font-bold mb-3">{label}</h3>
+          <div className="af-filter af-library-tabs"><button className={libraryTab==='watchlist'?'active':''} aria-pressed={libraryTab==='watchlist'} onClick={()=>setLibraryTab('watchlist')}>Watchlist · {library.watchlist.length}</button><button className={libraryTab==='history'?'active':''} aria-pressed={libraryTab==='history'} onClick={()=>setLibraryTab('history')}>Recently viewed · {watchedHistory.length}</button></div>
+          {(!library.user || library.status === 'ready') && [[ 'Watchlist', library.watchlist, 'toggleWatchlist','watchlist' ], [ 'Recently viewed', watchedHistory, 'removeHistory','history' ]].filter(row=>row[3]===libraryTab).map(([label, entries, operation]) => (
+            <div key={label} className="mb-5">
               {entries.length === 0 ? <p className="text-sm text-zinc-400">{label === 'Watchlist' && !library.user ? 'Sign in to access your saved titles.' : 'No titles to show.'}</p> :
-              <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-6 gap-3">
-                {entries.map((item, i) => <article key={catalogKey(item) + ':' + (item.epId ?? '') + ':' + i} className="rounded-lg bg-zinc-900 overflow-hidden ring-1 ring-zinc-800">
+              <div className="af-grid">
+                {entries.map((item, i) => <article key={catalogKey(item) + ':' + (item.epId ?? '') + ':' + i} className="af-library-card">
                   <button onClick={() => { setLibraryOpen(false); playMovie(item); }} className="w-full text-left">
-                    {item.Poster && item.Poster !== 'N/A' && <img src={item.Poster} alt="" loading="lazy" className="w-full aspect-[2/3] object-cover" />}
+                    <Art item={item}/>
                     <span className="block p-2 text-sm font-semibold">{item.Title}</span>
                   </button>
                   <button disabled={library.user && library.status !== 'ready'} onClick={() => library.mutate(operation, item)} className="w-full px-2 py-2 text-xs text-zinc-400 hover:text-white border-t border-zinc-800">Remove</button>
@@ -593,39 +584,24 @@ export default function App() {
 
         {socialTitleError && <p role="alert" className="mx-4 p-3 text-yellow-200">{socialTitleError}</p>}
         {socialProfile && library.user && <ProfileDialog key={socialProfile.userId} entry={socialProfile} user={library.user} onClose={()=>setSocialProfile(null)} onProfile={setSocialProfile} onTitle={openSocialTitle} onItem={playMovie}/>}
-        <main className="max-w-[100vw] overflow-x-hidden mx-auto relative pt-6 md:pt-16 pb-12">
+        <main hidden={libraryOpen} className="af-main">
           
           {selectedMovie && (
-            <div className="w-full max-w-7xl mx-auto mb-16 animate-in fade-in slide-in-from-bottom-8 duration-700 relative z-10 px-4 sm:px-6 lg:px-12">
+            <div className="af-title-page">
               
-              {(selectedMovie.Backdrop || selectedMovie.Poster !== 'N/A') && (
-                 <div className="hidden md:block absolute inset-0 -z-20 scale-110 blur-3xl opacity-30 pointer-events-none">
-                    <img src={selectedMovie.Backdrop || selectedMovie.Poster} className="w-full h-full object-cover" alt="glow" />
-                 </div>
-              )}
-
-              <div className="flex flex-col md:flex-row justify-between md:items-center gap-4 mb-6">
-                <h2 className="text-2xl sm:text-4xl font-bold text-white flex flex-col sm:flex-row sm:items-center gap-2 sm:gap-4 leading-tight">
-                  <div className="flex items-center gap-3">
-                    <span className="w-2 h-8 sm:h-10 bg-red-600 rounded-full shrink-0"></span>
-                    {selectedMovie.Title} 
-                  </div>
-                  <div className="flex flex-wrap items-center gap-3 text-zinc-400 font-medium text-lg sm:text-2xl mt-1 sm:mt-0">
-                    ({selectedMovie.Year})
-                    <div className="flex items-center gap-1.5 bg-yellow-500/10 text-yellow-500 px-2.5 py-0.5 rounded-md text-sm sm:text-lg border border-yellow-500/20 shadow-sm ml-2">
-                       <Star className="w-4 h-4 sm:w-5 sm:h-5" /> {selectedMovie.imdbRating}
-                    </div>
-                    {selectedEpisodeData && <span className="ml-2 text-red-500 font-bold bg-red-950/50 px-3 py-1 rounded-full text-base sm:text-lg whitespace-nowrap">S{selectedEpisodeData.season_number} E{selectedEpisodeData.episode_number}</span>}
-                  </div>
-                </h2>
+              <div className="af-title-heading">
+                <div className="af-title-info"><p className="af-eyebrow">{selectedMovie.isAnime?'Anime':selectedMovie.Type==='series'?'Series':'Film'}</p>
+                  <h1>{selectedMovie.Title}</h1>
+                  <div className="af-feature-meta"><span>{selectedMovie.Year}</span>{selectedMovie.imdbRating!=='N/A'&&<span className="af-gold">★ {selectedMovie.imdbRating}</span>}{selectedEpisodeData&&<span>Season {selectedEpisodeData.season_number} · Episode {selectedEpisodeData.episode_number}</span>}</div>
+                </div>
                 <div className="flex flex-wrap items-center gap-2 self-start md:self-auto">
-                   <button disabled={library.status !== 'ready'} onClick={() => library.mutate('toggleWatchlist', selectedMovie)} className="flex items-center gap-2 px-4 py-2.5 bg-zinc-800 text-white rounded-full border border-zinc-700 disabled:opacity-50" aria-pressed={isSaved(selectedMovie)}>
+                   <button disabled={library.status !== 'ready'} onClick={() => library.mutate('toggleWatchlist', selectedMovie)} className="af-secondary disabled:opacity-50" aria-pressed={isSaved(selectedMovie)}>
                      {isSaved(selectedMovie) ? '✓ In Watchlist' : '+ Watchlist'}
                    </button>
-                   <button onClick={handleShare} className="flex items-center justify-center gap-2 px-5 py-2.5 bg-zinc-800 hover:bg-zinc-700 text-white rounded-full transition-colors whitespace-nowrap font-medium border border-zinc-700 shadow-lg">
+                   <button onClick={handleShare} className="af-secondary flex items-center gap-2">
                      <ShareIcon className="w-4 h-4" /> <span>{shareText}</span>
                    </button>
-                   <button onClick={closePlayer} className="flex items-center justify-center gap-2 px-5 py-2.5 bg-red-600 hover:bg-red-700 text-white rounded-full transition-colors whitespace-nowrap font-medium shadow-[0_0_20px_rgba(229,9,20,0.4)]">
+                   <button onClick={closePlayer} className="af-primary flex items-center gap-2">
                      <X className="w-5 h-5" /> <span>Close</span>
                    </button>
                 </div>
@@ -658,7 +634,7 @@ export default function App() {
                      </div>
                   )}
                   
-                  <div className="relative w-full max-w-5xl mx-auto aspect-video bg-black rounded-lg sm:rounded-2xl overflow-hidden md:shadow-[0_0_80px_rgba(229,9,20,0.15)] ring-1 ring-zinc-800 mb-8">
+                  <div className="af-player">
                     <div className="absolute inset-0 flex items-center justify-center -z-10 bg-zinc-950">
                        <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-red-600"></div>
                     </div>
@@ -679,7 +655,6 @@ export default function App() {
                 </>
               )}
 
-              <TitleSocial key={catalogKey(selectedMovie)} item={selectedMovie} user={library.user} onProfile={setSocialProfile}/>
               {movieDetails && (
                  <div className="bg-zinc-900/80 rounded-3xl p-6 sm:p-8 border border-zinc-800/80 backdrop-blur-xl shadow-xl mb-10">
                     <div className="flex flex-col lg:flex-row gap-8">
@@ -766,32 +741,22 @@ export default function App() {
                     )}
                  </div>
               )}
+              <TitleSocial key={catalogKey(selectedMovie)} item={selectedMovie} user={library.user} onProfile={setSocialProfile}/>
+              <CollectionShelf details={movieDetails} apiBase={TMDB_BASE_URL} onOpen={playMovie} onSave={item=>library.mutate('toggleWatchlist',item)} canSave={library.status==='ready'} isSaved={isSaved} isWatched={isWatched}/>
+              <Shelf title="More like this" items={recommendations} onOpen={playMovie} onSave={item=>library.mutate('toggleWatchlist',item)} canSave={library.status==='ready'} isSaved={isSaved} isWatched={isWatched}/>
             </div>
           )}
 
           {!isHome && !selectedMovie && (
-            <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-12">
+            <div className="af-results">
               {!loading && movies.length > 0 && (
                 <h3 className="text-2xl font-medium text-zinc-400 mb-8 flex items-center gap-2">
                   {browseContext === 'search' ? (<>Results for <span className="text-white font-bold">"{debouncedQuery}"</span></>) : (<>Browsing <span className="text-white font-bold">{activeGenre.type === 'anime' ? (activeGenre.genre === 'All Anime' ? 'Anime Catalog' : `${activeGenre.genre} Anime`) : `${activeGenre.genre} ${activeGenre.type === 'movie' ? 'Movies' : 'TV Shows'}`}</span></>)}
                 </h3>
               )}
 
-              <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-3 sm:gap-6 gap-y-5 sm:gap-y-10">
-                {movies.map((movie, index) => (
-                  <div key={`${catalogKey(movie)}-${index}`} className="movie-card relative group cursor-pointer rounded-xl overflow-hidden bg-zinc-900 shadow-lg ring-1 ring-zinc-800" onClick={() => playMovie(movie)}>
-                    <div className="aspect-[2/3] w-full relative">
-                      {movie.Poster !== 'N/A' ? (<img src={movie.Poster} alt={movie.Title} className="w-full h-full object-cover" loading="lazy" />) : (<div className="w-full h-full flex flex-col items-center justify-center bg-zinc-950 text-zinc-700 p-4 text-center"><Film className="w-12 h-12 mb-2 opacity-30" /><span className="text-xs font-bold tracking-widest">NO POSTER</span></div>)}
-                      <div className="absolute top-2 right-2 bg-black/60 backdrop-blur-md px-2 py-1 rounded-md flex items-center gap-1 border border-white/10 z-10 shadow-lg"><Star className="w-3.5 h-3.5 text-yellow-500" /><span className="text-white text-xs font-bold">{movie.imdbRating}</span></div>
-                      {isWatched(movie) && (<div className="absolute top-2 left-2 bg-black/60 backdrop-blur-md p-1.5 rounded-full border border-green-500/30 z-10 shadow-lg" title="Watched"><CheckCircle className="w-4 h-4 text-green-500" /></div>)}
-                      <div className="poster-overlay absolute inset-0 flex flex-col items-center justify-center backdrop-blur-[2px]"><div className="w-14 h-14 bg-red-600 rounded-full flex items-center justify-center transform scale-50 group-hover:scale-100 transition-transform duration-300 shadow-[0_0_30px_rgba(229,9,20,0.8)]"><Play className="w-6 h-6 text-white ml-1 pl-0.5" fill="currentColor" /></div></div>
-                    </div>
-                    <div className="p-2 sm:p-4 bg-zinc-900">
-                      <h4 className="text-white font-bold line-clamp-2 text-sm mb-1" title={movie.Title}>{movie.Title}</h4>
-                      <div className="flex items-center justify-between"><p className="text-zinc-400 text-xs font-medium">{movie.Year}</p><span className={`text-[10px] font-black uppercase px-2 py-0.5 rounded-sm ${movie.isAnime ? 'bg-yellow-900/50 text-yellow-500' : movie.Type === 'series' ? 'bg-blue-900/50 text-blue-400' : 'bg-red-900/50 text-red-400'}`}>{movie.isAnime ? 'Anime' : movie.Type === 'series' ? 'TV' : 'Movie'}</span></div>
-                    </div>
-                  </div>
-                ))}
+              <div className="af-grid">
+                {movies.map((movie,index)=><TitleCard key={catalogKey(movie)+'-'+index} item={movie} onOpen={playMovie} onSave={item=>library.mutate('toggleWatchlist',item)} canSave={library.status==='ready'} saved={isSaved(movie)} watched={isWatched(movie)}/>)}
               </div>
               {hasMore && !selectedMovie && (<div ref={lastElementRef} className="py-16 flex flex-col items-center justify-center"><div className="animate-spin rounded-full h-10 w-10 border-b-2 border-red-600 mb-4"></div><span className="text-zinc-500 font-bold tracking-widest uppercase text-xs">Loading More...</span></div>)}
             </div>
@@ -801,88 +766,13 @@ export default function App() {
 
           {error && !loading && movies.length === 0 && !isHome && !selectedMovie && (<div className="flex flex-col items-center justify-center py-24 text-center"><AlertCircle className="w-20 h-20 text-zinc-800 mb-6" /><h3 className="text-3xl font-black text-white mb-3">No Titles Found</h3><p className="text-zinc-500 font-medium max-w-md">{error}</p></div>)}
 
-          {isHome && !selectedMovie && (
-            <div className="pb-12 max-w-screen-2xl mx-auto px-4 sm:px-6 lg:px-12">
-              <SocialFeed user={library.user} onProfile={setSocialProfile} onTitle={openSocialTitle}/>
-              {loadingHome ? (
-                 <div className="flex flex-col items-center justify-center py-32"><div className="animate-spin rounded-full h-16 w-16 border-b-4 border-red-600 mb-6"></div><p className="text-zinc-400 font-bold tracking-widest uppercase">Building Library...</p></div>
-              ) : (
-                 <div className="space-y-10 sm:space-y-14 mt-4 sm:mt-8">
-                   
-                   {watchedHistory.length > 0 && (
-                      <div className="w-full mb-4">
-                         <h3 className="text-xl sm:text-2xl font-black text-white mb-4 sm:mb-6 flex items-center gap-3 pl-2 sm:pl-4 border-l-4 border-red-600">Continue Watching</h3>
-                         <div className="flex gap-4 sm:gap-5 overflow-x-auto pb-6 px-2 sm:px-4 snap-x snap-mandatory custom-scrollbar">
-                           {watchedHistory.map((movie, index) => (
-                             <div key={`hist-${catalogKey(movie)}-${index}`} className="movie-card flex-none w-44 sm:w-56 md:w-64 relative group cursor-pointer rounded-xl overflow-hidden bg-zinc-900 snap-start shadow-lg ring-1 ring-zinc-800" onClick={() => playMovie(movie)}>
-                               <div className="aspect-[16/9] w-full relative">
-                                 {movie.Poster !== 'N/A' ? (<img src={movie.Poster} alt={movie.Title} className="w-full h-full object-cover opacity-60 group-hover:opacity-100 transition-opacity" loading="lazy" />) : (<div className="w-full h-full flex flex-col items-center justify-center bg-zinc-950 text-zinc-700 p-4"><Film className="w-10 h-10 mb-2 opacity-30" /></div>)}
-                                 <div className="absolute inset-0 flex flex-col justify-end p-3 bg-gradient-to-t from-black via-black/50 to-transparent"><h4 className="text-white font-bold truncate text-sm sm:text-base drop-shadow-md">{movie.Title}</h4><p className="text-zinc-300 text-xs font-medium flex items-center gap-1 mt-1"><Play className="w-3 h-3 text-red-500" fill="currentColor" /> {movie.isAnime ? 'Anime' : movie.Type === 'series' ? 'TV' : 'Movie'}</p></div>
-                                 <button aria-label={`Remove ${movie.Title} from history`} onClick={event => { event.stopPropagation(); library.mutate('removeHistory', movie); }} className="absolute right-2 top-2 z-20 rounded-full bg-black/80 p-2 text-white"><X className="w-4 h-4" /></button>
-                                 <div className="poster-overlay absolute inset-0 flex flex-col items-center justify-center backdrop-blur-[2px]"><div className="w-14 h-14 bg-red-600 rounded-full flex items-center justify-center transform scale-50 group-hover:scale-100 transition-transform duration-300 shadow-[0_0_30px_rgba(229,9,20,0.8)]"><Play className="w-6 h-6 text-white ml-1" fill="currentColor" /></div></div>
-                               </div>
-                             </div>
-                           ))}
-                         </div>
-                       </div>
-                   )}
-
-                   {homeData.map((category, idx) => (
-                     category.movies?.length > 0 && (
-                       <div key={idx} className="w-full">
-                         <h3 className="text-xl sm:text-2xl font-black text-white mb-4 sm:mb-6 flex items-center gap-3 pl-2 sm:pl-4 border-l-4 border-red-600">{category.title}</h3>
-                         <div className="flex gap-4 sm:gap-5 overflow-x-auto pb-6 px-2 sm:px-4 snap-x snap-mandatory custom-scrollbar">
-                           {category.movies.map((movie, index) => (
-                             <div key={`trend-${catalogKey(movie)}-${index}`} className="movie-card flex-none w-36 sm:w-44 md:w-48 lg:w-56 relative group cursor-pointer rounded-xl overflow-hidden bg-zinc-900 snap-start shadow-lg ring-1 ring-zinc-800" onClick={() => playMovie(movie)}>
-                               <div className="aspect-[2/3] w-full relative">
-                                 {movie.Poster !== 'N/A' ? (<img src={movie.Poster} alt={movie.Title} className="w-full h-full object-cover" loading="lazy" />) : (<div className="w-full h-full flex flex-col items-center justify-center bg-zinc-950 text-zinc-700 p-4"><Film className="w-10 h-10 mb-2 opacity-30" /></div>)}
-                                 <div className="absolute top-2 right-2 bg-black/60 backdrop-blur-md px-2 py-1 rounded-md flex items-center gap-1 border border-white/10 z-10 shadow-lg"><Star className="w-3.5 h-3.5 text-yellow-500" /><span className="text-white text-xs font-bold">{movie.imdbRating}</span></div>
-                                 {isWatched(movie) && (<div className="absolute top-2 left-2 bg-black/60 backdrop-blur-md p-1.5 rounded-full border border-green-500/30 z-10 shadow-lg" title="Watched"><CheckCircle className="w-4 h-4 text-green-500" /></div>)}
-                                 <div className="poster-overlay absolute inset-0 flex flex-col items-center justify-center backdrop-blur-[2px]"><div className="w-12 h-12 bg-red-600 rounded-full flex items-center justify-center transform scale-50 group-hover:scale-100 transition-transform duration-300 shadow-[0_0_30px_rgba(229,9,20,0.8)]"><Play className="w-5 h-5 text-white ml-1" fill="currentColor" /></div></div>
-                               </div>
-                               <div className="p-3 sm:p-4 bg-zinc-900">
-                                 <h4 className="text-white font-bold line-clamp-2 text-xs sm:text-sm mb-1">{movie.Title}</h4>
-                                 <div className="flex items-center justify-between"><p className="text-zinc-500 text-[10px] sm:text-xs font-medium">{movie.Year}</p><span className={`text-[9px] font-black uppercase px-1.5 py-0.5 rounded-sm ${movie.isAnime ? 'bg-yellow-900/50 text-yellow-500' : movie.Type === 'series' ? 'bg-blue-900/50 text-blue-400' : 'bg-red-900/50 text-red-400'}`}>{movie.isAnime ? 'Anime' : movie.Type === 'series' ? 'TV' : 'Movie'}</span></div>
-                               </div>
-                             </div>
-                           ))}
-                         </div>
-                       </div>
-                     )
-                   ))}
-
-                   {homeGrid.length > 0 && (
-                      <div className="w-full pt-8 border-t border-zinc-900">
-                         <h3 className="text-xl sm:text-2xl font-black text-white mb-6 flex items-center gap-3 pl-2 sm:pl-4 border-l-4 border-red-600">Discover Feed</h3>
-                         <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-3 sm:gap-6 gap-y-5 sm:gap-y-10 px-2 sm:px-4">
-                            {homeGrid.map((movie, index) => (
-                               <div key={`disc-${catalogKey(movie)}-${index}`} className="movie-card relative group cursor-pointer rounded-xl overflow-hidden bg-zinc-900 shadow-lg ring-1 ring-zinc-800" onClick={() => playMovie(movie)}>
-                                 <div className="aspect-[2/3] w-full relative">
-                                   {movie.Poster !== 'N/A' ? (<img src={movie.Poster} alt={movie.Title} className="w-full h-full object-cover" loading="lazy" />) : (<div className="w-full h-full flex flex-col items-center justify-center bg-zinc-950 text-zinc-700 p-4"><Film className="w-10 h-10 mb-2 opacity-30" /></div>)}
-                                   <div className="absolute top-2 right-2 bg-black/60 backdrop-blur-md px-2 py-1 rounded-md flex items-center gap-1 border border-white/10 z-10 shadow-lg"><Star className="w-3.5 h-3.5 text-yellow-500" /><span className="text-white text-xs font-bold">{movie.imdbRating}</span></div>
-                                   {isWatched(movie) && (<div className="absolute top-2 left-2 bg-black/60 backdrop-blur-md p-1.5 rounded-full border border-green-500/30 z-10 shadow-lg" title="Watched"><CheckCircle className="w-4 h-4 text-green-500" /></div>)}
-                                   <div className="poster-overlay absolute inset-0 flex flex-col items-center justify-center backdrop-blur-[2px]"><div className="w-12 h-12 bg-red-600 rounded-full flex items-center justify-center transform scale-50 group-hover:scale-100 transition-transform duration-300 shadow-[0_0_30px_rgba(229,9,20,0.8)]"><Play className="w-5 h-5 text-white ml-1" fill="currentColor" /></div></div>
-                                 </div>
-                                 <div className="p-3 sm:p-4 bg-zinc-900">
-                                   <h4 className="text-white font-bold line-clamp-2 text-xs sm:text-sm mb-1">{movie.Title}</h4>
-                                   <div className="flex items-center justify-between"><p className="text-zinc-500 text-[10px] sm:text-xs font-medium">{movie.Year}</p></div>
-                                 </div>
-                               </div>
-                            ))}
-                         </div>
-                         {homeHasMore && (<div ref={lastElementRef} className="py-16 flex flex-col items-center justify-center"><div className="animate-spin rounded-full h-10 w-10 border-b-2 border-red-600 mb-4"></div><span className="text-zinc-500 font-bold tracking-widest uppercase text-xs">Loading More...</span></div>)}
-                      </div>
-                   )}
-                 </div>
-              )}
-            </div>
-          )}
+          {isHome && !selectedMovie && <HomeView homeData={homeData} homeGrid={homeGrid} history={watchedHistory} watchlist={library.watchlist} loading={loadingHome} loadingMore={loadingHomeGrid} hasMore={homeHasMore} lastElementRef={lastElementRef} onOpen={playMovie} onSave={item=>library.mutate('toggleWatchlist',item)} canSave={library.status==='ready'} isSaved={isSaved} isWatched={isWatched} onRemove={item=>library.mutate('removeHistory',item)} onLibrary={toggleLibrary} apiBase={TMDB_BASE_URL} social={<SocialFeed user={library.user} onProfile={setSocialProfile} onTitle={openSocialTitle}/>} onRetry={()=>{fetchHomeData();loadHomeGridData(1,true);}}/>}
         </main>
 
         {!selectedMovie && <nav aria-label="Mobile navigation" className="md:hidden fixed inset-x-0 bottom-0 z-40 bg-zinc-950 border-t border-zinc-800 flex justify-around mobile-bottom-nav">
           <button className="min-h-[52px] flex-1 grid place-content-center gap-1 text-xs" onClick={()=>{setLibraryOpen(false);goHome();scrollToTop();}}><Film className="w-5 h-5 mx-auto"/>Home</button>
           <button className="min-h-[52px] flex-1 grid place-content-center gap-1 text-xs" onClick={()=>{setLibraryOpen(false);window.scrollTo({top:0,behavior:'instant'});searchInputRef.current?.focus();}}><Search className="w-5 h-5 mx-auto"/>Search</button>
-          <button className="min-h-[52px] flex-1 grid place-content-center gap-1 text-xs" aria-expanded={libraryOpen} onClick={()=>{setLibraryOpen(v=>!v);window.scrollTo({top:0,behavior:'instant'});}}><Clock className="w-5 h-5 mx-auto"/>Library</button>
+          <button className="min-h-[52px] flex-1 grid place-content-center gap-1 text-xs" aria-expanded={libraryOpen} onClick={toggleLibrary}><Clock className="w-5 h-5 mx-auto"/>Library</button>
         </nav>}
         {showBackToTop && (
            <button onClick={scrollToTop} className="fixed right-6 p-4 bg-red-600 text-white rounded-full shadow-[0_0_20px_rgba(229,9,20,0.5)] hover:bg-red-700 hover:scale-110 transition-all z-50 animate-in fade-in zoom-in duration-300 safe-fab" style={{ bottom: !selectedMovie && window.innerWidth < 768 ? 'calc(4.75rem + env(safe-area-inset-bottom))' : 'max(1.5rem, env(safe-area-inset-bottom))' }} title="Back to top">
