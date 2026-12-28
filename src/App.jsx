@@ -50,7 +50,16 @@ function useInfiniteScroll(callback, hasMore, loading) {
 }
 
 export default function App() {
+  // The branded overlay is independent of catalog, routing and authentication.
+  const [showIntro, setShowIntro] = useState(() => !window.matchMedia('(prefers-reduced-motion: reduce)').matches);
   const introFinished = true;
+  useEffect(() => {
+    if (!showIntro) return;
+    const timer = window.setTimeout(() => setShowIntro(false), 2400);
+    const skip = event => { if (event.key === 'Escape') setShowIntro(false); };
+    window.addEventListener('keydown', skip);
+    return () => { window.clearTimeout(timer); window.removeEventListener('keydown', skip); };
+  }, [showIntro]);
   const [isHome, setIsHome] = useState(true);
   const [browseContext, setBrowseContext] = useState('search'); 
   const [activeGenre, setActiveGenre] = useState(null); 
@@ -503,7 +512,13 @@ export default function App() {
 
   return (
     <React.Fragment>
-      <div className="min-h-screen af-app">
+      {showIntro && <div className="intro-overlay af-intro-restored" role="dialog" aria-modal="true" aria-label="AlanFlix introduction">
+        <div className="intro-light-beam" aria-hidden="true"></div>
+        <div className="intro-particles" aria-hidden="true"></div>
+        <div className="intro-text-container" aria-hidden="true"><div className="intro-text">ALANFLIX</div></div>
+        <button type="button" className="intro-skip" onClick={() => setShowIntro(false)}>Skip intro</button>
+      </div>}
+      <div className="min-h-screen af-app" inert={showIntro ? '' : undefined} aria-hidden={showIntro || undefined}>
         {isBrowseOpen && <div className="fixed inset-0 z-40" onClick={() => setIsBrowseOpen(false)}></div>}
 
         <nav className="af-nav site-nav relative z-50">

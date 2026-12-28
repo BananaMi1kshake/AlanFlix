@@ -327,3 +327,14 @@ button:disabled { cursor:default; }
 .af-stat-grid strong{font-size:clamp(1.4rem,3vw,2rem);color:#f65349}.af-stat-grid span{font-size:.85rem;color:#bcbcc4}
 [data-accent=blue]{color:#78a8ff}[data-accent=green]{color:#76d5a4}[data-accent=gold]{color:#f6c76c}[data-accent=violet]{color:#c7a5ff}
 @media(max-width:480px){.af-filter-bar label{flex:1 1 44%}.af-inline-form label{flex:1 1 100%}.af-stat-grid{gap:6px}.af-stat-grid>div{padding:10px}.af-list-picker>div{right:auto;left:0}}
+
+/* Restore the original branded animation without gating data loading. */
+.af-intro-restored .intro-light-beam,
+.af-intro-restored .intro-text,
+.af-intro-restored .intro-text::before,
+.af-intro-restored .intro-particles { animation-duration: 2.4s; }
+.af-intro-restored { animation: introOverlayExit 2.4s linear forwards; }
+@keyframes introOverlayExit { 0%, 85% { opacity: 1; } 100% { opacity: 0; } }
+.intro-skip { position: absolute; z-index: 20; right: max(1rem, env(safe-area-inset-right)); bottom: max(1rem, env(safe-area-inset-bottom)); border: 1px solid #5b5b62; border-radius: 9px; padding: 10px 16px; min-height: 44px; color: #fff; background: #202027; font-size: .875rem; }
+.intro-skip:hover, .intro-skip:focus-visible { background: #383840; outline: 2px solid #f65349; outline-offset: 3px; }
+@media (prefers-reduced-motion: reduce) { .af-intro-restored { display: none; } }
