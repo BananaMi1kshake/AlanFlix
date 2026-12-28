@@ -28,7 +28,7 @@ const TvIcon = ({ className }) => (<svg className={className} xmlns="http://www.
 const ZapIcon = ({ className }) => (<svg className={className} xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="currentColor" stroke="none"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"></polygon></svg>);
 
 // --- TMDB Constants ---
-const TMDB_BASE_URL = (import.meta.env.VITE_TMDB_PROXY_URL || '/api/tmdb').replace(/\/+$/, '');
+const TMDB_BASE_URL = (import.meta.env.VITE_TMDB_PROXY_URL || 'https://alanflix-metadata.alandostanov.workers.dev/api/tmdb').replace(/\/+$/, '');
 const TMDB_IMG_BASE = 'https://image.tmdb.org/t/p/w342';
 
 const EN_GENRES = { 'Action': 28, 'Comedy': 35, 'Sci-Fi': 878, 'Horror': 27, 'Romance': 10749, 'Thriller': 53, 'Drama': 18, 'Animation': 16, 'Crime': 80, 'Mystery': 9648 };
