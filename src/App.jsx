@@ -548,7 +548,8 @@ export default function App() {
             <button aria-label="Close library" onClick={() => setLibraryOpen(false)} className="p-3"><X className="w-5 h-5" /></button>
           </div>
           {['connecting','loading'].includes(library.status) && <p role="status" className="text-zinc-400">Loading account…</p>}
-          {[[ 'Watchlist', library.watchlist, 'toggleWatchlist' ], [ 'Recently Watched', watchedHistory, 'removeHistory' ]].map(([label, entries, operation]) => (
+          {library.user && library.status === 'error' && <p className="text-zinc-400">Your library has not been loaded. Retry the connection above.</p>}
+          {(!library.user || library.status === 'ready') && [[ 'Watchlist', library.watchlist, 'toggleWatchlist' ], [ 'Recently Watched', watchedHistory, 'removeHistory' ]].map(([label, entries, operation]) => (
             <div key={label} className="mb-5"><h3 className="text-lg font-bold mb-3">{label}</h3>
               {entries.length === 0 ? <p className="text-sm text-zinc-400">{label === 'Watchlist' && !library.user ? 'Sign in to access your saved titles.' : 'No titles to show.'}</p> :
               <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-6 gap-3">

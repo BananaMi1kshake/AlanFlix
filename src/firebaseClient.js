@@ -15,9 +15,10 @@ export function connectFirebase() {
     const ref = user => store.doc(db, 'users', user.uid);
     return {
       observeAuth: (next, error) => auth.onAuthStateChanged(identity, next, error),
-      observeLibrary: (user, next, error) => store.onSnapshot(ref(user), snapshot => {
-        // An empty offline cache is not proof a cloud document is empty.
-        if (!snapshot.exists() && snapshot.metadata.fromCache) return;
+      observeLibrary: (user, next, error) => store.onSnapshot(ref(user), { includeMetadataChanges: true }, snapshot => {
+        // Require confirmation from the server, including when the cache is empty.
+        // Metadata-only events ensure a confirmed but unchanged value still arrives.
+        if (snapshot.metadata.fromCache) return;
         next(snapshot.exists() ? snapshot.data() : {});
       }, error),
       signIn: () => auth.signInWithPopup(identity, new auth.GoogleAuthProvider()),

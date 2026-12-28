@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { libraryReadError } from './libraryStatus.js';
 import { connectFirebase } from './firebaseClient.js';
 import { changeLibrary, items, readGuest, writeGuest } from './library.js';
 
@@ -15,7 +16,7 @@ export function useLibrary() {
     setState(current.current);
   }, []);
   useEffect(() => {
-    let active = true, authStop, libraryStop, version = 0;
+    let active = true, authStop, libraryStop, readTimer, version = 0;
     change({ status: 'connecting', error: '' });
     connectFirebase().then(api => {
       if (!active) return;
@@ -23,6 +24,7 @@ export function useLibrary() {
       authStop = api.observeAuth(user => {
         const token = ++version;
         libraryStop?.();
+        clearTimeout(readTimer);
         if (!active) return;
         if (!user) {
           change({ status: 'guest', user: null, history: readGuest(localStorage), watchlist: [], error: '' });
@@ -30,16 +32,25 @@ export function useLibrary() {
         }
         // Never write on login; wait for the existing account document.
         change({ status: 'loading', user, history: [], watchlist: [], error: '' });
+        const fail = error => {
+          if (!active || token !== version) return;
+          clearTimeout(readTimer);
+          const result = libraryReadError(error);
+          console.warn('AlanFlix library read:', result.code);
+          change({ status: 'error', error: result.message + ' (' + result.code + ')' });
+        };
+        readTimer = setTimeout(() => fail({ code: 'timeout' }), 20000);
         libraryStop = api.observeLibrary(user, data => {
-          if (active && token === version) change({
-            status: 'ready', history: items(data.watchHistory), watchlist: items(data.watchlist), error: ''
-          });
-        }, () => {
-          if (active && token === version) change({ status: 'error', error: 'Could not load your cloud library. Your data has not been changed.' });
-        });
+          if (active && token === version) {
+            clearTimeout(readTimer);
+            change({
+              status: 'ready', history: items(data.watchHistory), watchlist: items(data.watchlist), error: ''
+            });
+          }
+        }, fail);
       }, () => active && change({status: 'error', error: 'Could not check your account.'}));
     }).catch(() => active && change({ status: 'offline', error: 'Account service unavailable. Guest browsing is still available.' }));
-    return () => { active = false; ++version; authStop?.(); libraryStop?.(); };
+    return () => { active = false; ++version; clearTimeout(readTimer); authStop?.(); libraryStop?.(); };
   }, [attempt, change]);
 
   // Stable function also used by the URL routing callback. Never close over an old user.
