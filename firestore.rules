@@ -1,0 +1,57 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function signedIn() { return request.auth != null; }
+    function owner(uid) { return signedIn() && request.auth.uid == uid; }
+    function identity(data) {
+      return owner(data.userId)
+        && data.username is string && data.username.size() <= 120
+        && data.userPhoto is string && data.userPhoto.size() <= 2048;
+    }
+    function title(data) {
+      return data.movieId is string && data.movieId.matches('^[0-9]{1,15}$')
+        && data.movieType in ['movie','series'];
+    }
+    match /users/{userId} {
+      allow get, create, update: if owner(userId);
+    }
+    match /shared_profiles/{userId} {
+      allow get: if signedIn();
+      allow create, update: if owner(userId) && identity(request.resource.data)
+        && request.resource.data.keys().hasOnly(['userId','username','userPhoto','watchHistory','watchlist'])
+        && request.resource.data.watchHistory is list && request.resource.data.watchHistory.size() <= 50
+        && request.resource.data.watchlist is list && request.resource.data.watchlist.size() <= 50;
+      allow delete: if owner(userId);
+    }
+    match /movie_interactions/{id} {
+      allow read: if signedIn();
+      function validInteraction() {
+        let d = request.resource.data;
+        return identity(d) && title(d)
+          && d.keys().hasOnly(['userId','username','userPhoto','movieId','movieType','movieTitle','type','content','timestamp'])
+          && d.timestamp == request.time
+          && d.movieTitle is string && d.movieTitle.size() <= 300
+          && ((d.type == 'rating' && d.content is number && d.content >= 0.5 && d.content <= 5
+               && id == d.movieType + '_' + d.movieId + '_' + d.userId + '_rating')
+              || (d.type == 'comment' && d.content is string && d.content.size() > 0 && d.content.size() <= 2000));
+      }
+      allow create: if validInteraction();
+      allow update: if owner(resource.data.userId) && resource.data.type == 'rating'
+        && request.resource.data.type == 'rating' && validInteraction();
+    }
+    match /activity_feed/{id} {
+      allow read: if signedIn();
+      function validFeed() {
+        let d = request.resource.data;
+        return identity(d) && title(d)
+          && d.keys().hasOnly(['userId','username','userPhoto','movieId','movieType','action','movieTitle','timestamp'])
+          && d.timestamp == request.time
+          && d.action is string && d.action.size() <= 60
+          && d.movieTitle is string && d.movieTitle.size() <= 300;
+      }
+      allow create: if validFeed();
+      allow update: if owner(resource.data.userId) && validFeed()
+        && id == 'feed_' + request.resource.data.movieType + '_' + request.resource.data.movieId + '_' + request.auth.uid + '_rating';
+    }
+  }
+}

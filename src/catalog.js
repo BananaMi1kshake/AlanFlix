@@ -40,3 +40,11 @@ const playbackHolds = new Map([
 export function playbackHold(item) {
     return playbackHolds.get(catalogKey(item)) ?? null;
 }
+
+// Multi-search returns people as well as titles. Keep only the typed title results.
+export function mapSearchResults(results, type) {
+    if (!Array.isArray(results)) return [];
+    const valid = type === 'all' ? results.filter(m => m.media_type === 'movie' || m.media_type === 'tv') : results;
+    const mapped = valid.map(m => mapTMDBItem(m, type === 'anime' ? 'series' : type));
+    return type === 'all' ? mapped : mapped.filter(m => type === 'anime' ? m.isAnime : !m.isAnime);
+}

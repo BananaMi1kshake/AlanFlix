@@ -33,3 +33,15 @@ test('Harry Potter TV ID is held without affecting movies or other series', () =
   assert.equal(playbackHold({ id: 224377, Type: 'movie' }), null);
   assert.equal(playbackHold({ id: 42, Type: 'series' }), null);
 });
+
+test('universal search keeps typed movies, series and anime, excluding people', async () => {
+  const { mapSearchResults } = await import('../src/catalog.js');
+  const hits = mapSearchResults([
+    { id: 42, media_type: 'movie', title: 'Movie' },
+    { id: 42, media_type: 'tv', name: 'Series' },
+    { id: 43, media_type: 'tv', name: 'Anime', original_language: 'ja', genre_ids: [16] },
+    { id: 44, media_type: 'person', name: 'Person' }
+  ], 'all');
+  assert.deepEqual(hits.map(m=>m.Type), ['movie','series','series']);
+  assert.equal(hits[2].isAnime,true);
+});

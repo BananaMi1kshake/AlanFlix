@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
-import { mapTMDBItem, normalizeType, catalogKey, metadataType, routeType, matchesMetadata } from './catalog.js';
+import { mapTMDBItem, mapSearchResults, normalizeType, catalogKey, metadataType, routeType, matchesMetadata } from './catalog.js';
+import { SocialFeed, TitleSocial, ShareSettings, ProfileDialog } from './Social.jsx';
 import { useLibrary } from './useLibrary.js';
 import { resolvePlayback, isAnimeTitle } from './playbackOverride.js';
 
@@ -53,7 +54,8 @@ export default function App() {
   
   const [query, setQuery] = useState("");
   const [debouncedQuery, setDebouncedQuery] = useState("");
-  const [searchType, setSearchType] = useState('movie'); 
+  const [searchType, setSearchType] = useState('all');
+  const searchInputRef = useRef(null); 
   const [movies, setMovies] = useState([]);
   const [homeData, setHomeData] = useState([]);
   const [homeGrid, setHomeGrid] = useState([]); 
@@ -88,6 +90,10 @@ export default function App() {
   const [shareText, setShareText] = useState('Share');
 
   const library = useLibrary();
+  const [socialProfile, setSocialProfile] = useState(null);
+  const [socialTitleError, setSocialTitleError] = useState('');
+  const socialRequest = useRef(0);
+  useEffect(() => { setSocialProfile(null); }, [library.user?.uid]);
   const watchedHistory = library.history;
   const markWatched = item => library.mutate('markHistory', item);
   const [libraryOpen, setLibraryOpen] = useState(false);
@@ -133,7 +139,7 @@ export default function App() {
       const q = params.get('q');
       const g = params.get('g');
       const requestedType = params.get('type');
-      const type = requestedType === 'anime' ? 'anime' : normalizeType(requestedType);
+      const type = q && (!requestedType || requestedType === 'all') ? 'all' : requestedType === 'anime' ? 'anime' : !v && !g && !q ? 'all' : normalizeType(requestedType);
       
       setSearchType(type);
 
@@ -247,15 +253,13 @@ export default function App() {
     if (isNew) setMovies([]);
     setError(null);
     try {
-      const endpt = (typeParam === 'series' || typeParam === 'anime') ? 'search/tv' : 'search/movie';
+      const endpt = typeParam === 'all' ? 'search/multi' : (typeParam === 'series' || typeParam === 'anime') ? 'search/tv' : 'search/movie';
       const response = await fetch(`${TMDB_BASE_URL}/${endpt}?api_key=${TMDB_API_KEY}&language=en-US&query=${encodeURIComponent(qParam)}&page=${pageNum}`);
       const data = await response.json();
       if (listRequest.current !== request) return;
 
       if (data.results && data.results.length > 0) {
-        let newItems = data.results.map(m => mapTMDBItem(m, typeParam === 'anime' ? 'series' : typeParam));
-        if (typeParam === 'anime') newItems = newItems.filter(m => m.isAnime || m.original_language === 'ja');
-        else newItems = newItems.filter(m => !m.isAnime);
+        const newItems = mapSearchResults(data.results, typeParam);
         
         setMovies(prev => isNew ? newItems : [...prev, ...newItems]);
         setHasMore(pageNum < data.total_pages); 
@@ -370,6 +374,25 @@ export default function App() {
 
     fetchMovieDetails(movie, token);
     if (movie.Type === 'series') fetchTVSeasons(movie.id, token, resumeSeason, resumeEpisode);
+  };
+
+  const openSocialTitle = async entry => {
+    if (!entry.movieType || !/^\d+$/.test(String(entry.movieId))) return;
+    const sequence = ++socialRequest.current;
+    const startSelection = selectionRequest.current;
+    const startRoute = routeRequest.current;
+    setSocialTitleError('');
+    try {
+      const type = normalizeType(entry.movieType);
+      const response = await fetch(`${TMDB_BASE_URL}/${metadataType(type)}/${entry.movieId}?api_key=${TMDB_API_KEY}&language=en-US`);
+      const data = await response.json();
+      if (sequence !== socialRequest.current || startSelection !== selectionRequest.current || startRoute !== routeRequest.current) return;
+      if (!response.ok || !matchesMetadata({id:entry.movieId,Type:type},data)) throw Error('Title unavailable');
+      setSocialProfile(null);
+      playMovie(mapTMDBItem(data,type));
+    } catch {
+      if (sequence === socialRequest.current && startSelection === selectionRequest.current && startRoute === routeRequest.current) setSocialTitleError('Could not open this title. Please try again.');
+    }
   };
 
   const fetchMovieDetails = async (movie, token) => {
@@ -523,13 +546,14 @@ export default function App() {
             </div>
 
             <div className="flex w-full md:w-[400px] bg-zinc-900/80 border border-zinc-800 rounded-full shadow-inner overflow-hidden">
-               <button onClick={() => { if (query.trim()) { searchEdit.current = true; listRequest.current += 1; } setSearchType(prev => prev === 'movie' ? 'series' : prev === 'series' ? 'anime' : 'movie'); }} className="flex items-center justify-center gap-1.5 px-3 min-w-[85px] text-xs font-bold text-zinc-300 bg-zinc-800/50 hover:bg-zinc-700 transition-colors border-r border-zinc-800 shrink-0">
+               <button onClick={() => { if (query.trim()) { searchEdit.current = true; listRequest.current += 1; } setSearchType(prev => prev === 'all' ? 'movie' : prev === 'movie' ? 'series' : prev === 'series' ? 'anime' : 'all'); }} className="flex items-center justify-center gap-1.5 px-3 min-w-[85px] text-xs font-bold text-zinc-300 bg-zinc-800/50 hover:bg-zinc-700 transition-colors border-r border-zinc-800 shrink-0">
+                  {searchType === 'all' && <><Search className="w-3.5 h-3.5" /> All</>}
                   {searchType === 'movie' && <><Film className="w-3.5 h-3.5 text-red-500" /> Movie</>}
                   {searchType === 'series' && <><TvIcon className="w-3.5 h-3.5 text-blue-500" /> TV</>}
                   {searchType === 'anime' && <><ZapIcon className="w-3.5 h-3.5 text-yellow-500" /> Anime</>}
                </button>
                <div className="relative flex-1 min-w-0">
-                  <input type="text" value={query} onChange={handleSearchInput} placeholder="Search..." className="w-full bg-transparent text-white py-2.5 pl-4 pr-10 focus:outline-none placeholder-zinc-500 text-base md:text-sm" aria-label="Search titles"/>
+                  <input ref={searchInputRef} type="text" value={query} onChange={handleSearchInput} placeholder="Search..." className="w-full bg-transparent text-white py-2.5 pl-4 pr-10 focus:outline-none placeholder-zinc-500 text-base md:text-sm" aria-label="Search titles"/>
                   {query && <button onClick={() => { setQuery(''); setDebouncedQuery(''); goHome(); }} className="absolute right-3 top-1/2 -translate-y-1/2 p-1 text-zinc-500 hover:text-white"><X className="w-4 h-4" /></button>}
                   {!query && <Search className="absolute right-4 top-1/2 -translate-y-1/2 w-4 h-4 text-zinc-500 pointer-events-none" />}
                </div>
@@ -542,11 +566,13 @@ export default function App() {
           </div>
         </nav>
         {library.error && <div role="alert" className="mx-4 my-2 p-3 rounded-lg bg-zinc-900 border border-yellow-500/40 text-sm text-yellow-200">{library.error} {['offline','error'].includes(library.status) && <button onClick={library.retry} className="underline ml-2">Retry</button>}</div>}
-        {libraryOpen && <section className="mx-auto max-w-screen-2xl px-4 sm:px-6 py-5 border-b border-zinc-800">
+        <section hidden={!libraryOpen} className="mx-auto max-w-screen-2xl px-4 sm:px-6 py-5 border-b border-zinc-800">
           <div className="flex items-center justify-between mb-4 gap-3">
             <div><h2 className="text-xl font-bold">My Library</h2><p className="text-sm text-zinc-400">{library.user ? library.user.displayName || 'Signed in' : 'Guest library — sign in to sync your account'}</p></div>
             <button aria-label="Close library" onClick={() => setLibraryOpen(false)} className="p-3"><X className="w-5 h-5" /></button>
           </div>
+          {library.user && <div className="mb-3"><button className="text-sm underline text-zinc-300" onClick={()=>setSocialProfile({userId:library.user.uid,username:library.user.displayName,userPhoto:library.user.photoURL})}>View my social profile</button></div>}
+          <ShareSettings library={library}/>
           {['connecting','loading'].includes(library.status) && <p role="status" className="text-zinc-400">Loading account…</p>}
           {library.user && library.status === 'error' && <p className="text-zinc-400">Your library has not been loaded. Retry the connection above.</p>}
           {(!library.user || library.status === 'ready') && [[ 'Watchlist', library.watchlist, 'toggleWatchlist' ], [ 'Recently Watched', watchedHistory, 'removeHistory' ]].map(([label, entries, operation]) => (
@@ -563,8 +589,10 @@ export default function App() {
               </div>}
             </div>
           ))}
-        </section>}
+        </section>
 
+        {socialTitleError && <p role="alert" className="mx-4 p-3 text-yellow-200">{socialTitleError}</p>}
+        {socialProfile && library.user && <ProfileDialog key={socialProfile.userId} entry={socialProfile} user={library.user} onClose={()=>setSocialProfile(null)} onProfile={setSocialProfile} onTitle={openSocialTitle} onItem={playMovie}/>}
         <main className="max-w-[100vw] overflow-x-hidden mx-auto relative pt-6 md:pt-16 pb-12">
           
           {selectedMovie && (
@@ -651,6 +679,7 @@ export default function App() {
                 </>
               )}
 
+              <TitleSocial key={catalogKey(selectedMovie)} item={selectedMovie} user={library.user} onProfile={setSocialProfile}/>
               {movieDetails && (
                  <div className="bg-zinc-900/80 rounded-3xl p-6 sm:p-8 border border-zinc-800/80 backdrop-blur-xl shadow-xl mb-10">
                     <div className="flex flex-col lg:flex-row gap-8">
@@ -774,6 +803,7 @@ export default function App() {
 
           {isHome && !selectedMovie && (
             <div className="pb-12 max-w-screen-2xl mx-auto px-4 sm:px-6 lg:px-12">
+              <SocialFeed user={library.user} onProfile={setSocialProfile} onTitle={openSocialTitle}/>
               {loadingHome ? (
                  <div className="flex flex-col items-center justify-center py-32"><div className="animate-spin rounded-full h-16 w-16 border-b-4 border-red-600 mb-6"></div><p className="text-zinc-400 font-bold tracking-widest uppercase">Building Library...</p></div>
               ) : (
@@ -849,8 +879,13 @@ export default function App() {
           )}
         </main>
 
+        {!selectedMovie && <nav aria-label="Mobile navigation" className="md:hidden fixed inset-x-0 bottom-0 z-40 bg-zinc-950 border-t border-zinc-800 flex justify-around mobile-bottom-nav">
+          <button className="min-h-[52px] flex-1 grid place-content-center gap-1 text-xs" onClick={()=>{setLibraryOpen(false);goHome();scrollToTop();}}><Film className="w-5 h-5 mx-auto"/>Home</button>
+          <button className="min-h-[52px] flex-1 grid place-content-center gap-1 text-xs" onClick={()=>{setLibraryOpen(false);window.scrollTo({top:0,behavior:'instant'});searchInputRef.current?.focus();}}><Search className="w-5 h-5 mx-auto"/>Search</button>
+          <button className="min-h-[52px] flex-1 grid place-content-center gap-1 text-xs" aria-expanded={libraryOpen} onClick={()=>{setLibraryOpen(v=>!v);window.scrollTo({top:0,behavior:'instant'});}}><Clock className="w-5 h-5 mx-auto"/>Library</button>
+        </nav>}
         {showBackToTop && (
-           <button onClick={scrollToTop} className="fixed right-6 p-4 bg-red-600 text-white rounded-full shadow-[0_0_20px_rgba(229,9,20,0.5)] hover:bg-red-700 hover:scale-110 transition-all z-50 animate-in fade-in zoom-in duration-300 safe-fab" style={{ bottom: 'max(1.5rem, env(safe-area-inset-bottom))' }} title="Back to top">
+           <button onClick={scrollToTop} className="fixed right-6 p-4 bg-red-600 text-white rounded-full shadow-[0_0_20px_rgba(229,9,20,0.5)] hover:bg-red-700 hover:scale-110 transition-all z-50 animate-in fade-in zoom-in duration-300 safe-fab" style={{ bottom: !selectedMovie && window.innerWidth < 768 ? 'calc(4.75rem + env(safe-area-inset-bottom))' : 'max(1.5rem, env(safe-area-inset-bottom))' }} title="Back to top">
               <ArrowUp className="w-6 h-6" />
            </button>
         )}
