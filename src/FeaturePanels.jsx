@@ -2,14 +2,15 @@ import React,{useState,useEffect} from 'react';
 import {Art} from './Discovery.jsx';
 import {catalogKey} from './catalog.js';
 import {clockTime,parseClock,viewingKey,viewingStats} from './features.js';
-export function ViewingControls({item,library}){
+export function ViewingControls({item,library,playerProgress}){
  const row=library.features?.viewing?.[viewingKey(item)];
  const [value,setValue]=useState(clockTime(row?.seconds));
  const [status,setStatus]=useState('');
  useEffect(()=>{setValue(clockTime(row?.seconds));},[row?.seconds]);
  const available=['ready','guest','offline'].includes(library.status);
  async function save(){const seconds=parseClock(value);if(seconds===null){setStatus('Enter HH:MM:SS, e.g. 00:42:15.');return;}setStatus(await library.mutateExtras('checkpoint',{item,seconds})?'Timestamp saved.':'Could not save.');}
- return <section className="af-surface af-viewing-tools"><h2>Viewing progress</h2><p className="text-sm text-zinc-400">Save the exact player timestamp and seek to it when returning. Automatic seeking is not yet supported by the verified integration.</p>
+ return <section className="af-surface af-viewing-tools"><h2>Viewing progress</h2><p className="text-sm text-zinc-400">{playerProgress?.supported?'Playback position is saved automatically on this device when the player reports progress. Save a checkpoint manually to sync it across devices.':'Save the exact player timestamp manually for this provider.'}</p>
+ {playerProgress?.connected&&<p className="text-sm text-zinc-300">Current position: <strong>{clockTime(playerProgress.position)}</strong> <button className="af-text-button" onClick={()=>setValue(clockTime(playerProgress.position))}>Use current position</button></p>}
  <div className="af-inline-form"><label>Timestamp (HH:MM:SS)<input aria-label="Playback timestamp" value={value} onChange={e=>setValue(e.target.value)} placeholder="00:00:00"/></label><button className="af-secondary" disabled={!available} onClick={save}>Save position</button><button className="af-secondary" disabled={!available} onClick={async()=>{await library.mutateExtras('complete',{item,completed:!row?.completed});}}>{row?.completed?'✓ Mark unwatched':'Mark watched'}</button></div>
  {row?.seconds>0&&<p className="text-sm">Saved position: <strong>{clockTime(row.seconds)}</strong> <button className="af-text-button" onClick={async()=>{if(await library.mutateExtras('clearCheckpoint',{item}))setValue('00:00:00');}}>Clear</button></p>}{status&&<p role="status" className="text-sm">{status}</p>}</section>;
 }

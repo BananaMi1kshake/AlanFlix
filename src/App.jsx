@@ -4,6 +4,8 @@ import { released } from './discovery.js';
 import { HomeView, TitleCard, Shelf, CollectionShelf, Art } from './Discovery.jsx';
 import { SocialFeed, TitleSocial, ShareSettings, ProfileDialog, CommunityRecommendations } from './Social.jsx';
 import { ViewingControls,ListPicker,CustomLists,StatsPanel,FilterBar } from './FeaturePanels.jsx';
+import { usePlayerResume } from './usePlayerResume.js';
+import { nextEpisode,firstReleasedEpisode } from './playerEvents.js';
 import { viewingKey,filterTitles,clockTime } from './features.js';
 import { useLibrary } from './useLibrary.js';
 import { resolvePlayback, isAnimeTitle } from './playbackOverride.js';
@@ -114,6 +116,8 @@ export default function App() {
   const filteredMovies=filterTitles(movies,filters);
   const toggleLibrary = () => { setLibraryOpen(v => !v); window.scrollTo({top:0,behavior:'instant'}); };
   const [playerAttempt, setPlayerAttempt] = useState(0);
+  const playerFrame=useRef(null);
+  const [nextBusy,setNextBusy]=useState(false),[nextNotice,setNextNotice]=useState('');
   const isSaved = item => library.watchlist.some(entry => catalogKey(entry) === catalogKey(item));
 
   const isWatched = (item, epId = null) => {
@@ -471,11 +475,33 @@ export default function App() {
   const playEpisode = (episode) => {
      if (!selectedMovie) return;
      if (!resolvePlayback(selectedMovie, episode, PRIMARY_PLAYER_ORIGIN, animeAudio).url) return;
+     episodeRequest.current += 1;
      setSelectedEpisodeData(episode);
      markWatched({ ...selectedMovie, Title: `${selectedMovie.Title} (S${episode.season_number} E${episode.episode_number})`, epId: episode.id, seasonNumber: episode.season_number, episodeNumber: episode.episode_number });
      window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
+  const advanceEpisode = async () => {
+    if(!selectedMovie||!selectedEpisodeData||nextBusy)return;
+    const token=selectionRequest.current, epToken=episodeRequest.current;
+    const current=selectedEpisodeData;
+    const within=nextEpisode(showEpisodes,current);
+    setNextNotice('');
+    if(within){playEpisode(within);return;}
+    const later=showSeasons.filter(n=>n>current.season_number).sort((a,b)=>a-b)[0];
+    if(!later){setNextNotice('No later released episode in this catalog.');return;}
+    setNextBusy(true);
+    try{
+      const res=await fetch(`${TMDB_BASE_URL}/tv/${selectedMovie.id}/season/${later}?language=en-US`);
+      const data=await res.json();
+      if(selectionRequest.current!==token||episodeRequest.current!==epToken)return;
+      const eps=Array.isArray(data.episodes)?data.episodes:[];
+      const next=res.ok?firstReleasedEpisode(eps,later):null;
+      if(!next){setNextNotice('The next season has no released episodes available.');return;}
+      setSelectedSeason(later);setShowEpisodes(eps);playEpisode(next);
+    }catch{if(selectionRequest.current===token)setNextNotice('Could not load the next episode. Try again.');}
+    finally{setNextBusy(false);}
+  };
   const closePlayer = () => {
     routeRequest.current += 1; invalidateSelection();
     setSelectedMovie(null); setSelectedEpisodeData(null); setMovieDetails(null); setRecommendations([]);
@@ -506,6 +532,8 @@ export default function App() {
   const completedEpisode = episode => !!library.features?.viewing?.[viewingKey({...selectedMovie,epId:episode.id})]?.completed;
   const selectedPlayback = resolvePlayback(selectedMovie, selectedEpisodeData, PRIMARY_PLAYER_ORIGIN, animeAudio);
   const selectedPlaybackHold = selectedMovie && !released(selectedMovie) ? 'This title has an upcoming catalog release date. You can keep it in your watchlist.' : selectedPlayback.reason;
+  const progress=usePlayerResume({frame:playerFrame,url:selectedPlaybackHold?'':selectedPlayback.url,item:progressItem,library,attempt:playerAttempt,onEnded:()=>{if(selectedEpisodeData)setNextNotice('Episode finished. Continue with the next episode below.');}});
+  useEffect(()=>{setNextNotice('');},[selectedMovie?.id,selectedEpisodeData?.id]);
   const currentMovieGenres = Object.keys(EN_GENRES);
   const currentTvGenres = Object.keys(EN_TV_GENRES);
   const currentAnimeGenres = Object.keys(EN_ANIME_GENRES);
@@ -664,6 +692,7 @@ export default function App() {
                     </div>
                     
                      <iframe
+                       ref={playerFrame}
                        key={selectedPlayback.url + ":" + playerAttempt}
                        src={selectedPlayback.url}
                        className="absolute inset-0 w-full h-full border-0"
@@ -674,12 +703,14 @@ export default function App() {
                    </div>
                    <div className="flex flex-wrap items-center justify-between gap-2 mb-6 px-1">
                      <p className="text-xs text-zinc-400">If the video is stuck loading, try reloading the player.</p>
+                     {selectedEpisodeData&&<button className="af-primary" disabled={nextBusy||loadingEpisodes} onClick={advanceEpisode}>{nextBusy?'Loading next episode…':'Next episode →'}</button>}
                      <button onClick={() => setPlayerAttempt(n => n + 1)} className="rounded-lg bg-zinc-800 px-4 py-2 text-sm text-white min-h-[44px]">Reload player</button>
                    </div>
                 </>
               )}
 
-              {progressItem&&!selectedPlaybackHold&&selectedPlayback.url&&<ViewingControls key={viewingKey(progressItem)} item={progressItem} library={library}/>}
+              {nextNotice&&<p role="status" className="text-sm text-zinc-300 mb-4">{nextNotice}</p>}
+              {progressItem&&!selectedPlaybackHold&&selectedPlayback.url&&<ViewingControls key={viewingKey(progressItem)} item={progressItem} library={library} playerProgress={progress}/>}
               {movieDetails && (
                  <div className="bg-zinc-900/80 rounded-3xl p-6 sm:p-8 border border-zinc-800/80 backdrop-blur-xl shadow-xl mb-10">
                     <div className="flex flex-col lg:flex-row gap-8">

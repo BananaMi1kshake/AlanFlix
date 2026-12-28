@@ -31,3 +31,9 @@
 - Shortened to 2.4 seconds, skippable by button or Escape, disabled for reduced-motion preference.
 - Metadata loading, route handling and authentication start immediately under the intro; no four-second startup gate.
 - Playback, database, hosting and billing configuration are unchanged by this update.
+
+## Playback continuity
+- Primary player events are accepted only from the active iframe and its documented origin. Automatic local checkpoints use playback time events; resume seeks use the most recent local or manually synced checkpoint.
+- Automatic tracking uses device-local storage, not recurring Firestore writes. Legacy anime player retains manual checkpoints.
+- Next episode action selects the next released episode and can move into a later season. Playback still requires the player's normal user activation; no guessed or internal episode routing.
+- Provider integration is tested with synthetic player events, not by retrieving any media.
