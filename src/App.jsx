@@ -11,6 +11,7 @@ import { viewingKey,filterTitles,clockTime } from './features.js';
 import { useLibrary } from './useLibrary.js';
 import { resolvePlayback, isAnimeTitle } from './playbackOverride.js';
 import MangaPanel from './MangaPanel.jsx';
+import {browseRoute,browseKey,titleHistoryState,titleReturn} from './navigation.js';
 
 // The approved film/TV player is the default; the anime player remains separate.
 // The previous test configuration also works as a rollback switch.
@@ -92,6 +93,8 @@ export default function App() {
   const routeRequest = useRef(0);
   const searchEdit = useRef(false);
   const listRequest = useRef(0);
+  const browseSnapshot = useRef(null);
+  const loadedBrowsePage = useRef(1);
   const [selectedMovie, setSelectedMovie] = useState(null);
   const [movieDetails, setMovieDetails] = useState(null);
   const [recommendations, setRecommendations] = useState([]);
@@ -129,11 +132,12 @@ export default function App() {
      return safeHistory.some(m => catalogKey(m) === catalogKey(item) && (!epId || m.epId === epId));
   }
 
-  const updateURL = (params) => {
+  const updateURL = (params, state = {}, replace = false) => {
     const url = new URL(window.location);
     url.search = '';
     Object.keys(params).forEach(key => { if (params[key]) url.searchParams.set(key, params[key]); });
-    window.history.pushState({}, '', url);
+    if(replace) window.history.replaceState(state,'',url);
+    else window.history.pushState(state,'',url);
   };
 
   const invalidateSelection = () => {
@@ -162,6 +166,22 @@ export default function App() {
     window.scrollTo({top:0,behavior:'instant'});
   };
 
+  const restoreBrowse = route => {
+    const snapshot=browseSnapshot.current;
+    if(!snapshot||snapshot.key!==browseKey(route))return false;
+    setLibraryOpen(false); setMangaOpen(false); setIsHome(false); setBrowseContext(route.kind);
+    setSelectedMovie(null); setSelectedEpisodeData(null); setMovieDetails(null); setRecommendations([]);
+    setSearchType(route.type); setQuery(route.kind==='search'?route.query:''); setDebouncedQuery(route.kind==='search'?route.query:'');
+    setActiveGenre(route.kind==='genre'?{type:route.type,genre:route.genre}:null);
+    setMovies(snapshot.items); setPage(snapshot.page); loadedBrowsePage.current=snapshot.page;
+    setHasMore(snapshot.hasMore); setLoading(false); setError(snapshot.error); setFilters(snapshot.filters);
+    const key=snapshot.key;
+    requestAnimationFrame(()=>requestAnimationFrame(()=>{
+      if(browseKey(browseRoute(window.location.search))===key)window.scrollTo({top:snapshot.scroll,behavior:'instant'});
+    }));
+    return true;
+  };
+
   useEffect(() => {
     const handleUrlChange = async () => {
       const routeToken = ++routeRequest.current;
@@ -187,9 +207,11 @@ export default function App() {
           if (routeRequest.current === routeToken && res.ok && matchesMetadata({ id: v, Type: type }, m)) playMovie(mapTMDBItem(m, type), true);
         } catch (e) {}
       } else if (q) {
-        setQuery(q); setDebouncedQuery(q); setIsHome(false); setBrowseContext('search');
+        if(restoreBrowse(browseRoute(window.location.search)))return;
+        setLibraryOpen(false); setQuery(q); setDebouncedQuery(q); setIsHome(false); setBrowseContext('search');
         setActiveGenre(null); setSelectedMovie(null); setPage(1); fetchSearch(1, type, q, true);
       } else if (g) {
+        if(restoreBrowse(browseRoute(window.location.search)))return;
         selectGenre(type, g, true);
       } else {
         goHome(true);
@@ -284,7 +306,7 @@ export default function App() {
   const fetchSearch = async (pageNum, typeParam, qParam, isNew = false) => {
     const request = ++listRequest.current;
     setLoading(true);
-    if (isNew) setMovies([]);
+    if (isNew) {setMovies([]);setHasMore(false);loadedBrowsePage.current=1;}
     setError(null);
     try {
       const endpt = typeParam === 'all' ? 'search/multi' : (typeParam === 'series' || typeParam === 'anime') ? 'search/tv' : 'search/movie';
@@ -296,6 +318,7 @@ export default function App() {
         const newItems = mapSearchResults(data.results, typeParam);
         
         setMovies(prev => isNew ? newItems : [...prev, ...newItems]);
+        loadedBrowsePage.current=pageNum;
         setHasMore(pageNum < data.total_pages); 
       } else {
         if (isNew) { setMovies([]); setError('No Titles Found.'); setHasMore(false); } 
@@ -309,7 +332,7 @@ export default function App() {
   const loadGenreData = async (pageNum, typeParam, genreName, isNew = false) => {
      const request = ++listRequest.current;
      setLoading(true);
-     if (isNew) setMovies([]);
+     if (isNew) {setMovies([]);setHasMore(false);loadedBrowsePage.current=1;}
      setError(null);
      try {
         let url;
@@ -350,6 +373,7 @@ export default function App() {
 
         if (newItems.length > 0) {
            setMovies(prev => isNew ? newItems : [...prev, ...newItems]);
+           loadedBrowsePage.current=pageNum;
            setHasMore(pageNum < (data.total_pages || 1));
         } else {
            if (isNew) setError('No titles found for this genre.');
@@ -388,6 +412,16 @@ export default function App() {
   const lastElementRef = useInfiniteScroll(loadMoreData, isHome ? homeHasMore : hasMore, isHome ? loadingHomeGrid : loading);
 
   const playMovie = (rawMovie, skipUrlUpdate = false) => {
+    const sourceRoute=browseRoute(window.location.search);
+    const historyState=titleHistoryState(window.location.search,window.history.state);
+    if(!skipUrlUpdate&&sourceRoute&&(
+      (sourceRoute.kind==='search'&&browseContext==='search'&&sourceRoute.query===debouncedQuery&&sourceRoute.type===searchType)||
+      (sourceRoute.kind==='genre'&&browseContext==='genre'&&sourceRoute.genre===activeGenre?.genre&&sourceRoute.type===activeGenre?.type)
+    )&&movies.length){
+      browseSnapshot.current={key:browseKey(sourceRoute),items:movies,page:loadedBrowsePage.current,hasMore,error,filters,scroll:window.scrollY};
+    }
+    // A pending catalog request must not replace the captured result list.
+    listRequest.current += 1;
     routeRequest.current += 1;
     searchEdit.current = false;
     const token = ++selectionRequest.current;
@@ -405,7 +439,7 @@ export default function App() {
 
     if (movie.Type !== 'series' && released(movie) && resolvePlayback(movie, null, PRIMARY_PLAYER_ORIGIN).url) { markWatched(movie); }
     window.scrollTo({ top: 0, behavior: 'instant' });
-    if (!skipUrlUpdate) updateURL({ v: movie.id, type: routeType(movie) });
+    if (!skipUrlUpdate) updateURL({ v: movie.id, type: routeType(movie) },historyState);
 
     fetchMovieDetails(movie, token);
     if (movie.Type === 'series') fetchTVSeasons(movie.id, token, resumeSeason, resumeEpisode);
@@ -520,14 +554,17 @@ export default function App() {
     finally{setNextBusy(false);}
   };
   const closePlayer = () => {
-    routeRequest.current += 1; invalidateSelection();
-    setSelectedMovie(null); setSelectedEpisodeData(null); setMovieDetails(null); setRecommendations([]);
-    setAnimeAudio('sub');
-    if (browseContext === 'search' && debouncedQuery) {
-       updateURL({ q: debouncedQuery, type: searchType });
-    } else if (browseContext === 'genre' && activeGenre) {
-       updateURL({ g: activeGenre.genre, type: activeGenre.type });
-    } else { goHome(); }
+    const returnTo=titleReturn(window.history.state);
+    if(returnTo){
+      // Return to the actual browsing entry, including across recommendation
+      // chains and reloads; don't create another entry or infer from stale search.
+      window.history.go(-returnTo.depth);
+      return;
+    }
+    // A directly shared title has no in-app predecessor. Close safely to home.
+    goHome(true);
+    setSelectedEpisodeData(null); setMovieDetails(null); setRecommendations([]);
+    updateURL({}, {}, true);
   };
 
   const handleShare = async () => {
@@ -681,7 +718,7 @@ export default function App() {
                      <ShareIcon className="w-4 h-4" /> <span>{shareText}</span>
                    </button>
                    <button onClick={closePlayer} className="af-primary flex items-center gap-2">
-                     <X className="w-5 h-5" /> <span>Close</span>
+                     <X className="w-5 h-5" /> <span>{browseRoute(titleReturn(window.history.state)?.search||'')?.kind==='search'?'Back to search':'Close'}</span>
                    </button>
                 </div>
               </div>

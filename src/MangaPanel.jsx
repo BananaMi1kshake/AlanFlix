@@ -53,7 +53,7 @@ export default function MangaPanel({onHome}){
     <iframe key={selected.id+':'+readerAttempt} src={mangaReaderURL(selected.id)} title={'Manga reader: '+selected.title} className="w-full h-full border-0" referrerPolicy="origin" allow="fullscreen" allowFullScreen />
    </div>
    <div className="flex items-center flex-wrap justify-between gap-3 mt-4">
-    <p className="text-sm text-zinc-400">The reader handles chapter navigation. Reloading opens the first chapter.</p>
+    <p className="text-sm text-zinc-400">Chapter availability is controlled by the reader provider, not AniList. If no chapters are available, retry later. Reloading opens the first chapter.</p>
     <button type="button" className="af-secondary" onClick={()=>setReaderAttempt(n=>n+1)}>Reload reader</button>
    </div>
   </div>:<>
