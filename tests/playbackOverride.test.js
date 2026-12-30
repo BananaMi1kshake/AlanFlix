@@ -34,20 +34,38 @@ test('tested IMDb override is unchanged and is scoped to the TV namespace', () =
     assert.equal(urlOf(resolvePlayback({ id: '224377', Type: 'tv' }, episode, origin)).pathname, '/embed/tv/tt13918446/2/3');
 });
 
-test('anime show and anime movie continue using legacy with SUB/DUB', () => {
+test('anime TMDB shows and movies use the new provider and keep separate namespaces and SUB/DUB', () => {
     for (const audio of ['sub', 'dub']) {
         const show = resolvePlayback({ ...series, isAnime: true }, episode, origin, audio);
         const film = resolvePlayback({ ...movie, isAnime: true }, null, origin, audio);
-        assert.equal(show.provider, 'legacy');
-        assert.equal(film.provider, 'legacy');
-        assert.equal(urlOf(show).origin, 'https://vidly.pro');
-        assert.equal(urlOf(show).pathname, '/embed/tv/42/2/3');
+        assert.equal(show.provider, 'anime');
+        assert.equal(film.provider, 'anime');
+        assert.equal(urlOf(show).origin, 'https://1337embed.wtf');
+        assert.equal(urlOf(show).pathname, '/embed/series/42/2/3');
         assert.equal(urlOf(film).pathname, '/embed/movie/42');
-        assert.equal(urlOf(show).searchParams.get('type'), audio);
-        assert.equal(urlOf(film).searchParams.get('type'), audio);
+        assert.equal(urlOf(show).searchParams.get('audio'), audio);
+        assert.equal(urlOf(film).searchParams.get('audio'), audio);
+        assert.equal(urlOf(show).searchParams.get('next'), '0');
+        assert.equal(urlOf(show).searchParams.get('accent'), 'e50914');
     }
     assert.ok(isAnimeTitle({ id: 42, Type: 'anime' }));
-    assert.equal(resolvePlayback({ id: 42, Type: 'anime' }, episode, origin).provider, 'legacy');
+    assert.equal(resolvePlayback({ id: 42, Type: 'anime' }, episode, origin).provider, 'anime');
+    assert.equal(resolvePlayback({...series,isAnime:true}, episode, '', 'dub').provider, 'legacy');
+});
+
+test('verified Naruto mappings separate original and sequel and convert season-relative episodes safely',()=>{
+    const naruto={id:46260,Type:'series',isAnime:true,Year:'2002'};
+    const sequel={id:31910,Type:'series',isAnime:true,Year:'2007'};
+    const season=(season_number,episode_count)=>({season_number,episode_count});
+    // Synthetic season grouping to test offset arithmetic, not actual season metadata.
+    const seasons=[season(0,10),season(1,100),season(2,120)];
+    const sequelSeasons=[season(1,200),season(2,300)];
+    assert.equal(urlOf(resolvePlayback(naruto,episode,origin,'sub',seasons)).pathname,'/embed/anime/20/103');
+    assert.equal(urlOf(resolvePlayback(sequel,episode,origin,'sub',sequelSeasons)).pathname,'/embed/anime/1735/203');
+    assert.equal(urlOf(resolvePlayback(naruto,episode,origin,'sub',[season(1,5),season(2,2)])).pathname,'/embed/series/46260/2/3');
+    assert.equal(urlOf(resolvePlayback(naruto,episode,origin,'sub',[season(1,219),season(2,1)])).pathname,'/embed/series/46260/2/3');
+    assert.equal(urlOf(resolvePlayback({...naruto,Year:'2007'},episode,origin,'sub',seasons)).pathname,'/embed/series/46260/2/3');
+    assert.equal(urlOf(resolvePlayback({...naruto,isAnime:false},episode,origin,'sub',seasons)).pathname,'/embed/tv/46260/2/3');
 });
 
 test('explicit blank configuration rolls regular titles back and retains the known mismatch hold', () => {

@@ -1,4 +1,5 @@
 import { catalogKey, normalizeType, playbackHold } from './catalog.js';
+import { animePlayback } from './animePlayback.js';
 
 // Keep a stable identity for the tested TV series; all other catalog IDs
 // remain typed TMDB IDs. Never use the episode's own ID as the show ID.
@@ -26,7 +27,7 @@ function typedId(value) {
 
 const empty = (reason = null) => ({ url: '', reason, provider: null });
 
-export function resolvePlayback(item, episode, preferredOrigin, animeAudio = 'sub') {
+export function resolvePlayback(item, episode, preferredOrigin, animeAudio = 'sub', seasons = []) {
     if (!item) return empty();
     const id = typedId(item.id);
     if (!id) return empty('This title has an invalid catalog ID.');
@@ -34,7 +35,7 @@ export function resolvePlayback(item, episode, preferredOrigin, animeAudio = 'su
     const anime = isAnimeTitle(item);
     // An explicitly empty setting is an emergency rollback. A malformed nonempty
     // origin is an error rather than a silent redirect to another provider.
-    const legacy = anime || preferredOrigin === '';
+    const legacy = preferredOrigin === '';
     const origin = legacy ? LEGACY_ORIGIN : validOrigin(preferredOrigin);
     if (!origin) return empty('The playback provider is not configured correctly.');
     if (legacy && playbackHold(item)) return empty(playbackHold(item));
@@ -45,6 +46,7 @@ export function resolvePlayback(item, episode, preferredOrigin, animeAudio = 'su
             return empty('This episode is not available for playback.');
         }
     }
+    if (anime && !legacy) return animePlayback(item,type,id,episode,animeAudio,seasons);
     const playerId = legacy ? id : (IMDB_OVERRIDES.get(catalogKey(item)) || id);
     const path = type === 'series'
         ? `/embed/tv/${playerId}/${episode.season_number}/${episode.episode_number}`

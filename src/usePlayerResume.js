@@ -1,14 +1,37 @@
 import {useEffect,useRef,useState} from 'react';
 import {viewingKey} from './features.js';
+import {animePlayerIdentity,animePlayerEvent} from './animePlayback.js';
 import {PLAYER_ORIGIN,playerEvent,readAuto,writeAuto,resumePosition,createResumeSession} from './playerEvents.js';
 export function usePlayerResume({frame,url,item,library,attempt,onEnded}){
  const key=item?viewingKey(item):'',scope=library.user?.uid||(library.status==='guest'||library.status==='offline'?'guest':null);
- const supported=!!url&&new URL(url).origin===PLAYER_ORIGIN;
+ const anime=!!animePlayerIdentity(url);
+ const supported=!!url&&(new URL(url).origin===PLAYER_ORIGIN||anime);
  const [position,setPosition]=useState(0),[connected,setConnected]=useState(false),[resumeStatus,setResumeStatus]=useState('waiting');
  const latest=useRef({});latest.current={library,onEnded};
  useEffect(()=>{
   setPosition(0);setConnected(false);setResumeStatus('waiting');
   if(!supported||!key||!scope)return;
+  if(anime){
+   const target=resumePosition(readAuto(localStorage,scope,key),latest.current.library.features?.viewing?.[key]);
+   let confirmed=target===0,lastTime=0,lastWrite=-Infinity,observed=false;
+   const save=()=>{if(observed&&confirmed){writeAuto(localStorage,scope,key,lastTime);lastWrite=Date.now();}};
+   const onMessage=e=>{
+    const msg=animePlayerEvent(e,frame.current,url);if(!msg)return;
+    setConnected(true);if(msg.type!=='time')return;
+    setPosition(msg.time);
+    // An initializing frame must not replace a previously saved timestamp.
+    if(!confirmed){
+     if(msg.time>=target-3){confirmed=true;setResumeStatus('resumed');}
+     else if(msg.duration>0&&target>=msg.duration){confirmed=true;setResumeStatus('tracking');}
+     else {setResumeStatus('unconfirmed');return;}
+    }else setResumeStatus('tracking');
+    lastTime=msg.time;observed=true;if(Date.now()-lastWrite>=10000)save();
+   };
+   const onVisibility=()=>{if(document.visibilityState==='hidden')save();};
+   window.addEventListener('message',onMessage);window.addEventListener('pagehide',save);
+   document.addEventListener('visibilitychange',onVisibility);
+   return()=>{window.removeEventListener('message',onMessage);window.removeEventListener('pagehide',save);document.removeEventListener('visibilitychange',onVisibility);save();};
+  }
   const session=createResumeSession({
    getTarget:()=>resumePosition(readAuto(localStorage,scope,key),latest.current.library.features?.viewing?.[key]),
    sendSeek:value=>frame.current?.contentWindow?.postMessage({source:'bingeapi_player_command',command:'seek',value},PLAYER_ORIGIN),
@@ -23,6 +46,6 @@ export function usePlayerResume({frame,url,item,library,attempt,onEnded}){
   window.addEventListener('message',onMessage);window.addEventListener('pagehide',session.save);
   document.addEventListener('visibilitychange',onVisibility);
   return()=>{window.removeEventListener('message',onMessage);window.removeEventListener('pagehide',session.save);document.removeEventListener('visibilitychange',onVisibility);session.save();};
- },[url,key,scope,attempt,supported]);
+ },[url,key,scope,attempt,supported,anime]);
  return {supported,connected,position,resumeStatus};
 }

@@ -1,11 +1,12 @@
-import React, { useState, useEffect, useRef, useCallback } from 'react';
+import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import { mapTMDBItem, mapSearchResults, normalizeType, catalogKey, metadataType, routeType, matchesMetadata } from './catalog.js';
 import { released } from './discovery.js';
 import { HomeView, TitleCard, Shelf, CollectionShelf, Art } from './Discovery.jsx';
 import { SocialFeed, TitleSocial, ShareSettings, ProfileDialog, CommunityRecommendations } from './Social.jsx';
 import { ViewingControls,ListPicker,CustomLists,StatsPanel,FilterBar } from './FeaturePanels.jsx';
 import { usePlayerResume } from './usePlayerResume.js';
-import { nextEpisode,firstReleasedEpisode } from './playerEvents.js';
+import { nextEpisode,firstReleasedEpisode,readAuto,resumePosition } from './playerEvents.js';
+import { animeResumeUrl } from './animePlayback.js';
 import { viewingKey,filterTitles,clockTime } from './features.js';
 import { useLibrary } from './useLibrary.js';
 import { resolvePlayback, isAnimeTitle } from './playbackOverride.js';
@@ -94,6 +95,7 @@ export default function App() {
   const [recommendations, setRecommendations] = useState([]);
   const [showEpisodes, setShowEpisodes] = useState([]);
   const [showSeasons, setShowSeasons] = useState([]);
+  const [showSeasonMeta, setShowSeasonMeta] = useState([]);
   const [selectedSeason, setSelectedSeason] = useState(1);
   const [loadingEpisodes, setLoadingEpisodes] = useState(false);
   const [selectedEpisodeData, setSelectedEpisodeData] = useState(null); 
@@ -384,7 +386,7 @@ export default function App() {
     delete movie.epId; delete movie.seasonNumber; delete movie.episodeNumber;
     setLibraryOpen(false);
     setSelectedMovie(movie); setIsHome(false); setSelectedEpisodeData(null); setAnimeAudio('sub');
-    setMovieDetails(null); setRecommendations([]); setShowEpisodes([]); setShowSeasons([]);
+    setMovieDetails(null); setRecommendations([]); setShowEpisodes([]); setShowSeasons([]); setShowSeasonMeta([]);
     setSelectedSeason(1); setLoadingEpisodes(movie.Type === 'series'); setIsBrowseOpen(false);
 
     if (movie.Type !== 'series' && released(movie) && resolvePlayback(movie, null, PRIMARY_PLAYER_ORIGIN).url) { markWatched(movie); }
@@ -437,6 +439,7 @@ export default function App() {
       if (selectionRequest.current !== token) return;
       const validSeasons = (showDataRes.ok && Number(showData.id) === Number(tmdbID) && Array.isArray(showData.seasons) ? showData.seasons : []).filter(s => s.season_number > 0);
       setShowSeasons(validSeasons.map(s => s.season_number));
+      setShowSeasonMeta(validSeasons);
       if (validSeasons.length > 0) {
          const firstSeason = validSeasons.some(s => s.season_number === resumeSeason) ? resumeSeason : validSeasons[0].season_number;
          setSelectedSeason(firstSeason);
@@ -474,7 +477,7 @@ export default function App() {
 
   const playEpisode = (episode) => {
      if (!selectedMovie) return;
-     if (!resolvePlayback(selectedMovie, episode, PRIMARY_PLAYER_ORIGIN, animeAudio).url) return;
+     if (!resolvePlayback(selectedMovie, episode, PRIMARY_PLAYER_ORIGIN, animeAudio, showSeasonMeta).url) return;
      episodeRequest.current += 1;
      setSelectedEpisodeData(episode);
      markWatched({ ...selectedMovie, Title: `${selectedMovie.Title} (S${episode.season_number} E${episode.episode_number})`, epId: episode.id, seasonNumber: episode.season_number, episodeNumber: episode.episode_number });
@@ -530,9 +533,17 @@ export default function App() {
 
   const progressItem = selectedMovie && (selectedMovie.Type==='movie'?selectedMovie:selectedEpisodeData?{...selectedMovie,Title:selectedMovie.Title+' (S'+selectedEpisodeData.season_number+' E'+selectedEpisodeData.episode_number+')',epId:selectedEpisodeData.id,seasonNumber:selectedEpisodeData.season_number,episodeNumber:selectedEpisodeData.episode_number}:null);
   const completedEpisode = episode => !!library.features?.viewing?.[viewingKey({...selectedMovie,epId:episode.id})]?.completed;
-  const selectedPlayback = resolvePlayback(selectedMovie, selectedEpisodeData, PRIMARY_PLAYER_ORIGIN, animeAudio);
+  const selectedPlayback = resolvePlayback(selectedMovie, selectedEpisodeData, PRIMARY_PLAYER_ORIGIN, animeAudio, showSeasonMeta);
+  const progressKey=progressItem?viewingKey(progressItem):'';
+  const progressScope=library.user?.uid||(['guest','offline'].includes(library.status)?'guest':null);
+  // Snapshot the resume offset on navigation/reload, never update the iframe URL
+  // on each progress event. The provider also remembers playback natively.
+  const playbackUrl=useMemo(()=>{
+    if(selectedPlayback.provider!=='anime'||!progressScope||!progressKey)return selectedPlayback.url;
+    return animeResumeUrl(selectedPlayback.url,resumePosition(readAuto(localStorage,progressScope,progressKey),library.features?.viewing?.[progressKey]));
+  },[selectedPlayback.url,selectedPlayback.provider,progressScope,progressKey,playerAttempt]);
   const selectedPlaybackHold = selectedMovie && !released(selectedMovie) ? 'This title has an upcoming catalog release date. You can keep it in your watchlist.' : selectedPlayback.reason;
-  const progress=usePlayerResume({frame:playerFrame,url:selectedPlaybackHold?'':selectedPlayback.url,item:progressItem,library,attempt:playerAttempt,onEnded:()=>{if(selectedEpisodeData)setNextNotice('Episode finished. Continue with the next episode below.');}});
+  const progress=usePlayerResume({frame:playerFrame,url:selectedPlaybackHold?'':playbackUrl,item:progressItem,library,attempt:playerAttempt,onEnded:()=>{if(selectedEpisodeData)setNextNotice('Episode finished. Continue with the next episode below.');}});
   useEffect(()=>{setNextNotice('');},[selectedMovie?.id,selectedEpisodeData?.id]);
   const currentMovieGenres = Object.keys(EN_GENRES);
   const currentTvGenres = Object.keys(EN_TV_GENRES);
@@ -693,8 +704,9 @@ export default function App() {
                     
                      <iframe
                        ref={playerFrame}
-                       key={selectedPlayback.url + ":" + playerAttempt}
-                       src={selectedPlayback.url}
+                       key={playbackUrl + ":" + playerAttempt}
+                       src={playbackUrl}
+                       referrerPolicy={selectedPlayback.provider==='anime'?'origin':undefined}
                        className="absolute inset-0 w-full h-full border-0"
                        allow="autoplay; fullscreen; picture-in-picture; encrypted-media"
                        allowFullScreen
