@@ -5,7 +5,8 @@ const typeFor=(value,fallback)=>types.has(value)?value:value==='tv'?'series':fal
 export function browseRoute(search){
  const params=new URLSearchParams(search);
  if(params.has('v'))return null;
- if(params.get('panel')==='manga')return {kind:'manga'};
+ // Legacy manga links resolve to home while the feature is unavailable.
+ if(params.get('panel')==='manga')return {kind:'home'};
  const q=params.get('q');
  if(q?.trim())return {kind:'search',query:q,type:typeFor(params.get('type'),'all')};
  const g=params.get('g');

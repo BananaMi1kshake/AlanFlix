@@ -15,10 +15,10 @@ test('recommendation chains retain the original browsing entry and depth',()=>{
  const third=titleHistoryState('?v=456&type=series',second);
  assert.deepEqual(titleReturn(third),{search:'?q=naruto&type=anime',depth:3});
 });
-test('home, genre, and manga routes remain distinct',()=>{
+test('home and genre routes remain distinct; retired manga links resolve to home',()=>{
  assert.deepEqual(browseRoute(''),{kind:'home'});
  assert.deepEqual(browseRoute('?g=Action&type=movie'),{kind:'genre',genre:'Action',type:'movie'});
- assert.deepEqual(browseRoute('?panel=manga'),{kind:'manga'});
+ assert.deepEqual(browseRoute('?panel=manga'),{kind:'home'});
  assert.deepEqual(titleReturn(titleHistoryState('?g=Action&type=movie',{})),{search:'?g=Action&type=movie',depth:1});
 });
 test('direct title link has no artificial predecessor; invalid history states rejected',()=>{
