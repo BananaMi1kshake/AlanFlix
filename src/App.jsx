@@ -10,6 +10,7 @@ import { animeResumeUrl } from './animePlayback.js';
 import { viewingKey,filterTitles,clockTime } from './features.js';
 import { useLibrary } from './useLibrary.js';
 import { resolvePlayback, isAnimeTitle } from './playbackOverride.js';
+import MangaPanel from './MangaPanel.jsx';
 
 // The approved film/TV player is the default; the anime player remains separate.
 // The previous test configuration also works as a rollback switch.
@@ -64,6 +65,7 @@ export default function App() {
     return () => { window.clearTimeout(timer); window.removeEventListener('keydown', skip); };
   }, [showIntro]);
   const [isHome, setIsHome] = useState(true);
+  const [mangaOpen,setMangaOpen] = useState(()=>new URLSearchParams(window.location.search).get('panel')==='manga');
   const [browseContext, setBrowseContext] = useState('search'); 
   const [activeGenre, setActiveGenre] = useState(null); 
   
@@ -146,9 +148,18 @@ export default function App() {
     invalidateSelection();
     setIsBrowseOpen(false);
     setLibraryOpen(false);
+    setMangaOpen(false);
     setIsHome(true); setSelectedMovie(null); setQuery(''); setDebouncedQuery(''); setActiveGenre(null);
     setAnimeAudio('sub');
     if (!skipUrlUpdate) updateURL({});
+  };
+
+  const openManga = (skipUrlUpdate=false) => {
+    routeRequest.current += 1; listRequest.current += 1; invalidateSelection(); searchEdit.current=false;
+    setMangaOpen(true); setIsHome(false); setSelectedMovie(null); setSelectedEpisodeData(null);
+    setLibraryOpen(false); setIsBrowseOpen(false); setQuery(''); setDebouncedQuery(''); setActiveGenre(null);
+    if (!skipUrlUpdate) updateURL({panel:'manga'});
+    window.scrollTo({top:0,behavior:'instant'});
   };
 
   useEffect(() => {
@@ -158,6 +169,8 @@ export default function App() {
       listRequest.current += 1;
       searchEdit.current = false;
       const params = new URLSearchParams(window.location.search);
+      if(params.get('panel')==='manga'){openManga(true);return;}
+      setMangaOpen(false);
       const v = params.get('v');
       const q = params.get('q');
       const g = params.get('g');
@@ -196,7 +209,7 @@ export default function App() {
        const value = query.trim();
        setDebouncedQuery(value);
        if (!value) { goHome(); return; }
-       setIsHome(false); setBrowseContext('search'); setActiveGenre(null); setPage(1);
+       setMangaOpen(false); setIsHome(false); setBrowseContext('search'); setActiveGenre(null); setPage(1);
        setSelectedMovie(null); invalidateSelection();
        updateURL({ q: value, type: searchType });
        fetchSearch(1, searchType, value, true);
@@ -215,7 +228,8 @@ export default function App() {
     const value = event.target.value;
     searchEdit.current = true;
     listRequest.current += 1;
-    if (selectedMovie || browseContext === 'genre' || new URLSearchParams(window.location.search).has('v')) {
+    if (mangaOpen || selectedMovie || browseContext === 'genre' || new URLSearchParams(window.location.search).has('v')) {
+      setMangaOpen(false);
       routeRequest.current += 1;
       invalidateSelection();
       setSelectedMovie(null); setBrowseContext('search'); setActiveGenre(null);
@@ -227,11 +241,11 @@ export default function App() {
   const scrollToTop = () => window.scrollTo({ top: 0, behavior: 'smooth' });
 
   useEffect(() => {
-    if (introFinished && isHome && !selectedMovie) {
+    if (introFinished && isHome && !selectedMovie && !mangaOpen) {
        fetchHomeData();
        if (!homeGridBusy.current) loadHomeGridData(1, true);
     }
-  }, [introFinished, isHome]);
+  }, [introFinished, isHome, mangaOpen]);
 
   const fetchHomeData = async () => {
     setLoadingHome(true);
@@ -348,7 +362,7 @@ export default function App() {
 
   const selectGenre = (type, genre, skipUrlUpdate = false) => {
       routeRequest.current += 1; invalidateSelection(); searchEdit.current = false;
-     setLibraryOpen(false); setIsBrowseOpen(false); setIsHome(false); setBrowseContext('genre');
+     setMangaOpen(false); setLibraryOpen(false); setIsBrowseOpen(false); setIsHome(false); setBrowseContext('genre');
      setActiveGenre({ type, genre }); setSearchType(type);
      setQuery(''); setDebouncedQuery(''); setSelectedMovie(null); setPage(1);
      if (!skipUrlUpdate) updateURL({ g: genre, type: type });
@@ -384,7 +398,7 @@ export default function App() {
     const resumeEpisode = movie.epId || null;
     if (legacyEpisode) movie.Title = movie.Title.replace(/ \(S\d+ E\d+\)$/, '');
     delete movie.epId; delete movie.seasonNumber; delete movie.episodeNumber;
-    setLibraryOpen(false);
+    setMangaOpen(false); setLibraryOpen(false);
     setSelectedMovie(movie); setIsHome(false); setSelectedEpisodeData(null); setAnimeAudio('sub');
     setMovieDetails(null); setRecommendations([]); setShowEpisodes([]); setShowSeasons([]); setShowSeasonMeta([]);
     setSelectedSeason(1); setLoadingEpisodes(movie.Type === 'series'); setIsBrowseOpen(false);
@@ -578,6 +592,7 @@ export default function App() {
                <button onClick={() => setIsBrowseOpen(!isBrowseOpen)} aria-expanded={isBrowseOpen} className="flex items-center gap-2 text-white font-semibold bg-zinc-900/90 px-5 py-2.5 border border-zinc-800 rounded-full hover:bg-zinc-800 hover:border-zinc-600 transition-all shadow-lg">
                   Browse <ChevronDown className={`w-4 h-4 transition-transform duration-300 text-red-500 ${isBrowseOpen ? '-rotate-180' : ''}`} />
                </button>
+               <button type="button" className={`af-secondary whitespace-nowrap ${mangaOpen?'border-red-500 text-red-400':''}`} aria-current={mangaOpen?'page':undefined} onClick={()=>openManga()}>Manga</button>
             </div>
 
             <div className={`browse-menu absolute top-full left-0 md:left-auto right-0 md:right-[350px] mt-2 w-full md:w-[500px] bg-zinc-900 border border-zinc-800 rounded-2xl shadow-[0_20px_60px_rgba(0,0,0,0.9)] transition-all duration-200 flex flex-col overflow-y-auto overscroll-contain backdrop-blur-xl ${isBrowseOpen ? 'opacity-100 visible translate-y-0' : 'opacity-0 invisible -translate-y-2'}`}>
@@ -596,6 +611,7 @@ export default function App() {
                      {currentAnimeGenres.map(g => (<button key={`ani-${g}`} onClick={() => selectGenre('anime', g)} className="block w-full text-left px-3 py-2 text-sm font-medium text-zinc-300 hover:bg-yellow-500 hover:text-black rounded-lg transition-colors">{g}</button>))}
                   </div>
                </div>
+               <button type="button" className="m-2 border-t border-zinc-800 pt-3 pb-2 text-left px-3 text-sm font-semibold text-white hover:text-red-400" onClick={()=>openManga()}>Manga →</button>
             </div>
 
             <div className="af-search">
@@ -647,8 +663,8 @@ export default function App() {
         {socialTitleError && <p role="alert" className="mx-4 p-3 text-yellow-200">{socialTitleError}</p>}
         {socialProfile && library.user && <ProfileDialog key={socialProfile.userId} entry={socialProfile} user={library.user} library={library} onClose={()=>setSocialProfile(null)} onProfile={setSocialProfile} onTitle={openSocialTitle} onItem={playMovie}/>}
         <main hidden={libraryOpen} className="af-main">
-          
-          {selectedMovie && (
+          {mangaOpen && <MangaPanel onHome={()=>goHome()}/>}
+          {!mangaOpen && selectedMovie && (
             <div className="af-title-page">
               
               <div className="af-title-heading">
@@ -815,7 +831,7 @@ export default function App() {
             </div>
           )}
 
-          {!isHome && !selectedMovie && (
+          {!mangaOpen && !isHome && !selectedMovie && (
             <div className="af-results">
               {!loading && movies.length > 0 && (
                 <h3 className="text-2xl font-medium text-zinc-400 mb-8 flex items-center gap-2">
@@ -831,16 +847,17 @@ export default function App() {
             </div>
           )}
 
-          {loading && movies.length === 0 && !isHome && !selectedMovie && (<div className="flex flex-col items-center justify-center py-32"><div className="relative w-20 h-20"><div className="absolute inset-0 border-4 border-zinc-800 rounded-full"></div><div className="absolute inset-0 border-4 border-red-600 rounded-full border-t-transparent animate-spin"></div></div><p className="mt-6 text-zinc-400 font-bold tracking-widest uppercase text-sm">Fetching DB...</p></div>)}
+          {!mangaOpen && loading && movies.length === 0 && !isHome && !selectedMovie && (<div className="flex flex-col items-center justify-center py-32"><div className="relative w-20 h-20"><div className="absolute inset-0 border-4 border-zinc-800 rounded-full"></div><div className="absolute inset-0 border-4 border-red-600 rounded-full border-t-transparent animate-spin"></div></div><p className="mt-6 text-zinc-400 font-bold tracking-widest uppercase text-sm">Fetching DB...</p></div>)}
 
-          {error && !loading && movies.length === 0 && !isHome && !selectedMovie && (<div className="flex flex-col items-center justify-center py-24 text-center"><AlertCircle className="w-20 h-20 text-zinc-800 mb-6" /><h3 className="text-3xl font-black text-white mb-3">No Titles Found</h3><p className="text-zinc-500 font-medium max-w-md">{error}</p></div>)}
+          {!mangaOpen && error && !loading && movies.length === 0 && !isHome && !selectedMovie && (<div className="flex flex-col items-center justify-center py-24 text-center"><AlertCircle className="w-20 h-20 text-zinc-800 mb-6" /><h3 className="text-3xl font-black text-white mb-3">No Titles Found</h3><p className="text-zinc-500 font-medium max-w-md">{error}</p></div>)}
 
-          {isHome && !selectedMovie && <HomeView homeData={homeData} homeGrid={homeGrid} history={watchedHistory} features={library.features} watchlist={library.watchlist} loading={loadingHome} loadingMore={loadingHomeGrid} hasMore={homeHasMore} lastElementRef={lastElementRef} onOpen={playMovie} onSave={item=>library.mutate('toggleWatchlist',item)} canSave={library.status==='ready'} isSaved={isSaved} isWatched={isWatched} onRemove={item=>library.mutate('removeHistory',item)} onLibrary={toggleLibrary} apiBase={TMDB_BASE_URL} social={<><CommunityRecommendations user={library.user} following={library.features?.following} apiBase={TMDB_BASE_URL} onOpen={playMovie} onSave={item=>library.mutate('toggleWatchlist',item)} canSave={library.status==='ready'} isSaved={isSaved} isWatched={isWatched}/><SocialFeed user={library.user} onProfile={setSocialProfile} onTitle={openSocialTitle}/></>} onRetry={()=>{fetchHomeData();loadHomeGridData(1,true);}}/>}
+          {!mangaOpen && isHome && !selectedMovie && <HomeView homeData={homeData} homeGrid={homeGrid} history={watchedHistory} features={library.features} watchlist={library.watchlist} loading={loadingHome} loadingMore={loadingHomeGrid} hasMore={homeHasMore} lastElementRef={lastElementRef} onOpen={playMovie} onSave={item=>library.mutate('toggleWatchlist',item)} canSave={library.status==='ready'} isSaved={isSaved} isWatched={isWatched} onRemove={item=>library.mutate('removeHistory',item)} onLibrary={toggleLibrary} apiBase={TMDB_BASE_URL} social={<><CommunityRecommendations user={library.user} following={library.features?.following} apiBase={TMDB_BASE_URL} onOpen={playMovie} onSave={item=>library.mutate('toggleWatchlist',item)} canSave={library.status==='ready'} isSaved={isSaved} isWatched={isWatched}/><SocialFeed user={library.user} onProfile={setSocialProfile} onTitle={openSocialTitle}/></>} onRetry={()=>{fetchHomeData();loadHomeGridData(1,true);}}/>}
         </main>
 
         {!selectedMovie && <nav aria-label="Mobile navigation" className="md:hidden fixed inset-x-0 bottom-0 z-40 bg-zinc-950 border-t border-zinc-800 flex justify-around mobile-bottom-nav">
           <button className="min-h-[52px] flex-1 grid place-content-center gap-1 text-xs" onClick={()=>{setLibraryOpen(false);goHome();scrollToTop();}}><Film className="w-5 h-5 mx-auto"/>Home</button>
           <button className="min-h-[52px] flex-1 grid place-content-center gap-1 text-xs" onClick={()=>{setLibraryOpen(false);window.scrollTo({top:0,behavior:'instant'});searchInputRef.current?.focus();}}><Search className="w-5 h-5 mx-auto"/>Search</button>
+          <button className={`min-h-[52px] flex-1 grid place-content-center gap-1 text-xs ${mangaOpen?'text-red-400':''}`} aria-current={mangaOpen?'page':undefined} onClick={()=>openManga()}><svg className="w-5 h-5 mx-auto" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="M12 7C9 4 6 4 3 5v15c3-1 6-1 9 2 3-3 6-3 9-2V5c-3-1-6-1-9 2z"/><path d="M12 7v15"/></svg>Manga</button>
           <button className="min-h-[52px] flex-1 grid place-content-center gap-1 text-xs" aria-expanded={libraryOpen} onClick={toggleLibrary}><Clock className="w-5 h-5 mx-auto"/>Library</button>
         </nav>}
         {showBackToTop && (
