@@ -1,5 +1,6 @@
 import { catalogKey, normalizeType, playbackHold } from './catalog.js';
 import { animePlayback } from './animePlayback.js';
+import { aniSrcPlayback } from './aniSrcPlayback.js';
 
 // Keep a stable identity for the tested TV series; all other catalog IDs
 // remain typed TMDB IDs. Never use the episode's own ID as the show ID.
@@ -27,7 +28,7 @@ function typedId(value) {
 
 const empty = (reason = null) => ({ url: '', reason, provider: null });
 
-export function resolvePlayback(item, episode, preferredOrigin, animeAudio = 'sub', seasons = []) {
+export function resolvePlayback(item, episode, preferredOrigin, animeAudio = 'sub', seasons = [], animeMap = null, animeProvider = 'anisrc') {
     if (!item) return empty();
     const id = typedId(item.id);
     if (!id) return empty('This title has an invalid catalog ID.');
@@ -46,7 +47,9 @@ export function resolvePlayback(item, episode, preferredOrigin, animeAudio = 'su
             return empty('This episode is not available for playback.');
         }
     }
-    if (anime && !legacy) return animePlayback(item,type,id,episode,animeAudio,seasons);
+    if (anime && !legacy) return animeProvider === '1337'
+        ? animePlayback(item,type,id,episode,animeAudio,seasons)
+        : aniSrcPlayback(item,type,episode,animeAudio,seasons,animeMap);
     const playerId = legacy ? id : (IMDB_OVERRIDES.get(catalogKey(item)) || id);
     const path = type === 'series'
         ? `/embed/tv/${playerId}/${episode.season_number}/${episode.episode_number}`

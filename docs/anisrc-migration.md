@@ -1,0 +1,7 @@
+# Anime provider migration
+AniSrc is the default anime-only player, using documented AniList or MAL routes, SUB/DUB, startAt, crimson theme and manually initiated playback. Provider autonext is disabled so the existing AlanFlix episode navigator owns selection and history.
+Source documentation: https://anisrc.ru/docs
+The metadata-only cross-reference is a compact ODbL-derived file, with its license and notice in public/. It loads once when entering anime, not when browsing movies and television. Catalog and Firestore IDs remain TMDB-based. Explicit season/offset associations take precedence; conflicts, unmapped episodes and malformed identifiers are blocked rather than guessed. Seasonless unique TV entries use validated contiguous TMDB season counts; the original Naruto and Shippuden totals are additionally checked. Mapping accuracy and availability depend on upstream metadata and provider coverage. No provider media is stored or proxied.
+To refresh the metadata, obtain the current anime-list-mini.json from the Fribb/anime-lists repository, run node scripts/build-anime-map.mjs <local-file>, update the notice with the source blob SHA, build and test. The derived mapping remains available under ODbL 1.0.
+Rollback: build with VITE_ANIME_PROVIDER=1337 to restore the preceding anime adapter without changing library identities.
+No new paid infrastructure; metadata and progress use existing hosting and local storage. Actual iOS playback and live provider event shapes require owner testing.

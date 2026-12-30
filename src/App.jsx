@@ -7,6 +7,7 @@ import { ViewingControls,ListPicker,CustomLists,StatsPanel,FilterBar } from './F
 import { usePlayerResume } from './usePlayerResume.js';
 import { nextEpisode,firstReleasedEpisode,readAuto,resumePosition } from './playerEvents.js';
 import { animeResumeUrl } from './animePlayback.js';
+import { aniSrcResumeUrl } from './aniSrcPlayback.js';
 import { viewingKey,filterTitles,clockTime } from './features.js';
 import { useLibrary } from './useLibrary.js';
 import { resolvePlayback, isAnimeTitle } from './playbackOverride.js';
@@ -14,6 +15,7 @@ import {browseRoute,browseKey,titleHistoryState,titleReturn} from './navigation.
 
 // The approved film/TV player is the default; the anime player remains separate.
 // The previous test configuration also works as a rollback switch.
+const ANIME_PROVIDER = import.meta.env.VITE_ANIME_PROVIDER === '1337' ? '1337' : 'anisrc';
 const PRIMARY_PLAYER_ORIGIN = import.meta.env.VITE_AUTHORIZED_PLAYER_ORIGIN ?? import.meta.env.VITE_AUTHORIZED_TV_TEST_ORIGIN ?? 'https://bingeapi.st';
 
 // --- SVGs ---
@@ -103,6 +105,27 @@ export default function App() {
   const [loadingEpisodes, setLoadingEpisodes] = useState(false);
   const [selectedEpisodeData, setSelectedEpisodeData] = useState(null); 
   const [animeAudio, setAnimeAudio] = useState('sub');
+  const [animeMap,setAnimeMap]=useState(null);
+  const [animeMapError,setAnimeMapError]=useState(false);
+  const [animeMapAttempt,setAnimeMapAttempt]=useState(0);
+  const needsAnimeMap=ANIME_PROVIDER==='anisrc'&&PRIMARY_PLAYER_ORIGIN!==''&&!!selectedMovie?.isAnime;
+  useEffect(()=>{
+    if(!needsAnimeMap||animeMap)return;
+    const controller=new AbortController();
+    const timeout=setTimeout(()=>controller.abort(),15000);
+    let active=true;
+    setAnimeMapError(false);
+    fetch(import.meta.env.BASE_URL+'anime-id-map.json',{signal:controller.signal}).then(r=>{
+      if(!r.ok)throw Error('Anime ID map unavailable');
+      return r.json();
+    }).then(data=>{
+      if(!data?.tv||!data?.movie)throw Error('Invalid anime ID map');
+      if(active)setAnimeMap(data);
+    }).catch(()=>{if(active)setAnimeMapError(true);}).finally(()=>clearTimeout(timeout));
+    return ()=>{active=false;clearTimeout(timeout);controller.abort();};
+  },[needsAnimeMap,animeMap,animeMapAttempt]);
+  const animeHistoryKey=useRef('');
+
   
   const [isBrowseOpen, setIsBrowseOpen] = useState(false);
   const [showBackToTop, setShowBackToTop] = useState(false);
@@ -425,7 +448,7 @@ export default function App() {
     setMovieDetails(null); setRecommendations([]); setShowEpisodes([]); setShowSeasons([]); setShowSeasonMeta([]);
     setSelectedSeason(1); setLoadingEpisodes(movie.Type === 'series'); setIsBrowseOpen(false);
 
-    if (movie.Type !== 'series' && released(movie) && resolvePlayback(movie, null, PRIMARY_PLAYER_ORIGIN).url) { markWatched(movie); }
+    if (movie.Type !== 'series' && released(movie) && !(movie.isAnime&&ANIME_PROVIDER==='anisrc'&&PRIMARY_PLAYER_ORIGIN!=='') && resolvePlayback(movie, null, PRIMARY_PLAYER_ORIGIN,'sub',[],null,ANIME_PROVIDER).url) { markWatched(movie); }
     window.scrollTo({ top: 0, behavior: 'instant' });
     if (!skipUrlUpdate) updateURL({ v: movie.id, type: routeType(movie) },historyState);
 
@@ -513,10 +536,11 @@ export default function App() {
 
   const playEpisode = (episode) => {
      if (!selectedMovie) return;
-     if (!resolvePlayback(selectedMovie, episode, PRIMARY_PLAYER_ORIGIN, animeAudio, showSeasonMeta).url) return;
+     const newAnime=selectedMovie.isAnime&&ANIME_PROVIDER==='anisrc'&&PRIMARY_PLAYER_ORIGIN!=='';
+     if (!newAnime && !resolvePlayback(selectedMovie, episode, PRIMARY_PLAYER_ORIGIN, animeAudio, showSeasonMeta,animeMap,ANIME_PROVIDER).url) return;
      episodeRequest.current += 1;
      setSelectedEpisodeData(episode);
-     markWatched({ ...selectedMovie, Title: `${selectedMovie.Title} (S${episode.season_number} E${episode.episode_number})`, epId: episode.id, seasonNumber: episode.season_number, episodeNumber: episode.episode_number });
+     if(!newAnime)markWatched({ ...selectedMovie, Title: `${selectedMovie.Title} (S${episode.season_number} E${episode.episode_number})`, epId: episode.id, seasonNumber: episode.season_number, episodeNumber: episode.episode_number });
      window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
@@ -572,16 +596,28 @@ export default function App() {
 
   const progressItem = selectedMovie && (selectedMovie.Type==='movie'?selectedMovie:selectedEpisodeData?{...selectedMovie,Title:selectedMovie.Title+' (S'+selectedEpisodeData.season_number+' E'+selectedEpisodeData.episode_number+')',epId:selectedEpisodeData.id,seasonNumber:selectedEpisodeData.season_number,episodeNumber:selectedEpisodeData.episode_number}:null);
   const completedEpisode = episode => !!library.features?.viewing?.[viewingKey({...selectedMovie,epId:episode.id})]?.completed;
-  const selectedPlayback = resolvePlayback(selectedMovie, selectedEpisodeData, PRIMARY_PLAYER_ORIGIN, animeAudio, showSeasonMeta);
+  const selectedPlayback = resolvePlayback(selectedMovie, selectedEpisodeData, PRIMARY_PLAYER_ORIGIN, animeAudio, showSeasonMeta, animeMap, ANIME_PROVIDER);
   const progressKey=progressItem?viewingKey(progressItem):'';
   const progressScope=library.user?.uid||(['guest','offline'].includes(library.status)?'guest':null);
   // Snapshot the resume offset on navigation/reload, never update the iframe URL
   // on each progress event. The provider also remembers playback natively.
   const playbackUrl=useMemo(()=>{
-    if(selectedPlayback.provider!=='anime'||!progressScope||!progressKey)return selectedPlayback.url;
-    return animeResumeUrl(selectedPlayback.url,resumePosition(readAuto(localStorage,progressScope,progressKey),library.features?.viewing?.[progressKey]));
+    if(!['anime','anisrc'].includes(selectedPlayback.provider)||!progressScope||!progressKey)return selectedPlayback.url;
+    const resume=selectedPlayback.provider==='anisrc'?aniSrcResumeUrl:animeResumeUrl;
+    return resume(selectedPlayback.url,resumePosition(readAuto(localStorage,progressScope,progressKey),library.features?.viewing?.[progressKey]));
   },[selectedPlayback.url,selectedPlayback.provider,progressScope,progressKey,playerAttempt]);
-  const selectedPlaybackHold = selectedMovie && !released(selectedMovie) ? 'This title has an upcoming catalog release date. You can keep it in your watchlist.' : selectedPlayback.reason;
+  const titlePlaybackHold = selectedMovie && !released(selectedMovie) ? 'This title has an upcoming catalog release date. You can keep it in your watchlist.' : null;
+  const selectedPlaybackHold = titlePlaybackHold || (needsAnimeMap&&animeMapError&&selectedPlayback.reason?'Anime catalog mappings could not load. Please retry.':selectedPlayback.reason);
+  // Mark a new-provider title only once a valid playback identity is resolved.
+  useEffect(()=>{
+    if(!needsAnimeMap||!selectedPlayback.url||selectedPlaybackHold||!progressKey||!progressScope||!['guest','offline','ready'].includes(library.status)){
+      animeHistoryKey.current='';return;
+    }
+    const key=progressScope+':'+progressKey;
+    if(animeHistoryKey.current===key)return;
+    animeHistoryKey.current=key;
+    library.mutate('markHistory',progressItem);
+  },[needsAnimeMap,selectedPlayback.url,selectedPlaybackHold,progressKey,progressScope,library.status]);
   const progress=usePlayerResume({frame:playerFrame,url:selectedPlaybackHold?'':playbackUrl,item:progressItem,library,attempt:playerAttempt,onEnded:()=>{if(selectedEpisodeData)setNextNotice('Episode finished. Continue with the next episode below.');}});
   useEffect(()=>{setNextNotice('');},[selectedMovie?.id,selectedEpisodeData?.id]);
   const currentMovieGenres = Object.keys(EN_GENRES);
@@ -713,8 +749,9 @@ export default function App() {
                   <div className="flex items-start gap-3">
                     <AlertCircle className="w-6 h-6 shrink-0 text-yellow-500" />
                     <div>
-                      <h3 className="text-lg font-bold text-white">Playback temporarily unavailable</h3>
+                      <h3 className="text-lg font-bold text-white">{needsAnimeMap&&!animeMap&&!animeMapError&&!titlePlaybackHold?'Resolving anime title…':'Playback temporarily unavailable'}</h3>
                       <p className="mt-2 text-sm sm:text-base text-zinc-300">{selectedPlaybackHold}</p>
+                      {needsAnimeMap&&animeMapError&&<button className="af-secondary mt-3" onClick={()=>setAnimeMapAttempt(n=>n+1)}>Retry mappings</button>}
                       {selectedMovie.Type === 'series' && <p className="mt-2 text-sm text-zinc-400">Episode information is still available below.</p>}
                     </div>
                   </div>
@@ -744,7 +781,7 @@ export default function App() {
                        ref={playerFrame}
                        key={playbackUrl + ":" + playerAttempt}
                        src={playbackUrl}
-                       referrerPolicy={selectedPlayback.provider==='anime'?'origin':undefined}
+                       referrerPolicy={['anime','anisrc'].includes(selectedPlayback.provider)?'origin':undefined}
                        className="absolute inset-0 w-full h-full border-0"
                        allow="autoplay; fullscreen; picture-in-picture; encrypted-media"
                        allowFullScreen
@@ -818,12 +855,12 @@ export default function App() {
                              {showEpisodes.map(episode => {
                                 const hasWatched = completedEpisode(episode);
                                 return (
-                                <div key={episode.id} onClick={selectedPlaybackHold ? undefined : () => playEpisode(episode)}
-                                  className={`flex flex-col md:flex-row gap-5 p-4 sm:p-5 rounded-2xl ${selectedPlaybackHold ? 'cursor-default' : 'cursor-pointer'} transition-all duration-300 ${selectedEpisodeData?.id === episode.id ? 'bg-zinc-800 ring-2 ring-red-500 shadow-[0_10px_30px_rgba(229,9,20,0.2)] transform scale-[1.01]' : hasWatched ? 'bg-zinc-950/50 hover:bg-zinc-800/80 border border-zinc-800/50 opacity-80' : 'bg-zinc-950/80 hover:bg-zinc-800 border border-transparent hover:border-zinc-700'}`}
+                                <div key={episode.id} onClick={titlePlaybackHold ? undefined : () => playEpisode(episode)}
+                                  className={`flex flex-col md:flex-row gap-5 p-4 sm:p-5 rounded-2xl ${titlePlaybackHold ? 'cursor-default' : 'cursor-pointer'} transition-all duration-300 ${selectedEpisodeData?.id === episode.id ? 'bg-zinc-800 ring-2 ring-red-500 shadow-[0_10px_30px_rgba(229,9,20,0.2)] transform scale-[1.01]' : hasWatched ? 'bg-zinc-950/50 hover:bg-zinc-800/80 border border-zinc-800/50 opacity-80' : 'bg-zinc-950/80 hover:bg-zinc-800 border border-transparent hover:border-zinc-700'}`}
                                 >
                                   <div className="w-full md:w-64 aspect-video bg-zinc-900 rounded-xl overflow-hidden shrink-0 relative group shadow-md">
                                     {episode.still_path ? (<img src={`${TMDB_IMG_BASE}${episode.still_path}`} alt={episode.name} className="w-full h-full object-cover opacity-80 group-hover:opacity-100 transition-opacity duration-300" loading="lazy" />) : (<div className="w-full h-full flex flex-col items-center justify-center text-zinc-700 bg-zinc-950"><Film className="w-8 h-8 mb-2" /><span className="text-xs font-bold uppercase">No Image</span></div>)}
-                                    {!selectedPlaybackHold && <div className="absolute inset-0 flex items-center justify-center bg-black/50 opacity-0 group-hover:opacity-100 transition-opacity duration-300 backdrop-blur-[2px]">
+                                    {!titlePlaybackHold && <div className="absolute inset-0 flex items-center justify-center bg-black/50 opacity-0 group-hover:opacity-100 transition-opacity duration-300 backdrop-blur-[2px]">
                                        <div className="w-12 h-12 bg-red-600 rounded-full flex items-center justify-center shadow-[0_0_20px_rgba(229,9,20,0.8)] transform scale-90 group-hover:scale-100 transition-transform"><Play className="w-6 h-6 text-white ml-1" fill="currentColor" /></div>
                                     </div>}
                                   </div>
